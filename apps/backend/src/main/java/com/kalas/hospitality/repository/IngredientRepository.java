@@ -1,0 +1,11 @@
+package com.kalas.hospitality.repository;
+
+import com.kalas.hospitality.domain.Ingredient;
+import org.springframework.data.mongodb.repository.MongoRepository;
+import java.util.List;
+import java.util.Optional;
+
+public interface IngredientRepository extends MongoRepository<Ingredient, String> {
+    List<Ingredient> findByTenantIdAndBranchIdOrderByNameAsc(String tenantId, String branchId);
+    Optional<Ingredient> findByIdAndTenantId(String id, String tenantId);
+}

@@ -1,0 +1,24 @@
+{
+  "name": "kalas-hospitality-platform",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Multi-tenant hospitality web platform (1 unified Spring Boot backend + 7 standalone React web panels)",
+  "packageManager": "pnpm@10.33.0",
+  "scripts": {
+    "dev:backend": ".\\mvnw.cmd -f apps\\backend\\pom.xml spring-boot:run",
+    "test:backend": ".\\mvnw.cmd -f apps\\backend\\pom.xml test",
+    "dev:super-admin": "pnpm --filter @kalas/super-admin-web dev",
+    "dev:hotel-admin": "pnpm --filter @kalas/hotel-admin-web dev",
+    "dev:manager": "pnpm --filter @kalas/manager-web dev",
+    "dev:cashier": "pnpm --filter @kalas/cashier-web dev",
+    "dev:waiter": "pnpm --filter @kalas/waiter-web dev",
+    "dev:kitchen": "pnpm --filter @kalas/kitchen-display-web dev",
+    "dev:customer": "pnpm --filter @kalas/customer-web dev",
+    "dev:all-web": "pnpm --parallel --filter \"./apps/*-web\" dev",
+    "build:web": "pnpm --filter \"./apps/*-web\" build",
+    "typecheck": "pnpm --filter \"./apps/*-web\" typecheck"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}

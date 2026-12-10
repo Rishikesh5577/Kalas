@@ -1,0 +1,119 @@
+package com.kalas.hospitality.controller;
+
+import com.kalas.hospitality.common.ApiResponse;
+import com.kalas.hospitality.domain.CustomerProfile;
+import com.kalas.hospitality.domain.FeedbackRecord;
+import com.kalas.hospitality.domain.Order;
+import com.kalas.hospitality.security.TenantAccessGuard;
+import com.kalas.hospitality.security.TenantPrincipal;
+import com.kalas.hospitality.service.CustomerService;
+import com.kalas.hospitality.service.IdempotencyService;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
+import java.util.Map;
+
+@RestController
+@RequestMapping("/api/v1")
+public class CustomerPublicController {
+    private final CustomerService customerService;
+    private final IdempotencyService idempotencyService;
+    private final TenantAccessGuard guard;
+
+    public CustomerPublicController(
+            CustomerService customerService,
+            IdempotencyService idempotencyService,
+            TenantAccessGuard guard) {
+        this.customerService = customerService;
+        this.idempotencyService = idempotencyService;
+        this.guard = guard;
+    }
+
+    @GetMapping("/public/restaurants")
+    public ApiResponse<List<Map<String, Object>>> restaurants() {
+        return ApiResponse.ok(customerService.discoverRestaurants());
+    }
+
+    @GetMapping("/public/restaurants/{slug}/menu")
+    public ApiResponse<Map<String, Object>> menu(
+            @PathVariable String slug,
+            @RequestParam(required = false) String branchId) {
+        return ApiResponse.ok(customerService.publicMenu(slug, branchId));
+    }
+
+    @PostMapping("/customer/cart/quote")
+    public ApiResponse<Map<String, Object>> quote(@RequestBody CustomerService.CartQuoteRequest req) {
+        return ApiResponse.ok(customerService.quoteCart(req, optionalPrincipal()));
+    }
+
+    @PostMapping("/customer/orders/guest")
+    public ApiResponse<Order> guestOrder(
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestBody CustomerService.CustomerOrderRequest req) {
+        Order order = idempotencyService.execute(
+                req.tenantId(),
+                "GUEST_ORDER",
+                idempotencyKey,
+                Order.class,
+                () -> customerService.placeCustomerOrder(req, optionalPrincipal())
+        );
+        return ApiResponse.ok(order);
+    }
+
+    @PostMapping("/customer/orders")
+    public ApiResponse<Order> customerOrder(
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestBody CustomerService.CustomerOrderRequest req) {
+        TenantPrincipal customer = guard.requireTenantPermission("customer.orders.create_own");
+        Order order = idempotencyService.execute(
+                customer.tenantId(),
+                "CUSTOMER_ORDER:" + customer.userId(),
+                idempotencyKey,
+                Order.class,
+                () -> customerService.placeCustomerOrder(req, customer)
+        );
+        return ApiResponse.ok(order);
+    }
+
+    @GetMapping("/customer/orders")
+    public ApiResponse<List<Order>> myOrders() {
+        TenantPrincipal customer = guard.requireTenantPermission("customer.orders.read_own");
+        return ApiResponse.ok(customerService.myOrders(customer));
+    }
+
+    @GetMapping("/customer/orders/{orderId}")
+    public ApiResponse<Order> myOrder(@PathVariable String orderId) {
+        TenantPrincipal customer = guard.requireTenantPermission("customer.orders.read_own");
+        return ApiResponse.ok(customerService.myOrderDetail(customer, orderId));
+    }
+
+    @GetMapping("/customer/loyalty")
+    public ApiResponse<CustomerProfile> loyalty() {
+        TenantPrincipal customer = guard.requireTenantPermission("customer.loyalty.read_own");
+        return ApiResponse.ok(customerService.myLoyaltyProfile(customer));
+    }
+
+    public record PreferencesBody(boolean marketingOptIn) {}
+
+    @PatchMapping("/customer/preferences")
+    public ApiResponse<CustomerProfile> updatePreferences(@RequestBody PreferencesBody body) {
+        TenantPrincipal customer = guard.requireTenantPermission("customer.profile.update_own");
+        return ApiResponse.ok(customerService.updatePreferences(customer, body.marketingOptIn()));
+    }
+
+    @PostMapping("/customer/feedback")
+    public ApiResponse<FeedbackRecord> submitFeedback(@RequestBody FeedbackRecord feedback) {
+        TenantPrincipal customer = guard.requireTenantPermission("customer.feedback.create");
+        return ApiResponse.ok(customerService.submitFeedback(customer, feedback));
+    }
+
+    private TenantPrincipal optionalPrincipal() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.getPrincipal() instanceof TenantPrincipal p) {
+            return p;
+        }
+        return null;
+    }
+}

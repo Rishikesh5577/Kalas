@@ -1,0 +1,650 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  Edit3,
+  Search,
+  User,
+  UserCheck,
+  Users,
+  Utensils,
+} from 'lucide-react';
+import type {
+  DiningTableDto,
+  MenuCategoryDto,
+  MenuItemDto,
+  OrderDto,
+  OrderType,
+  StaffMemberDto,
+} from './core/contracts';
+import { formatMoneyMinor } from './core/permissions';
+import { Modal } from './core/ui';
+
+export interface PosCartLine {
+  id: string;
+  menuItem: MenuItemDto;
+  variantId?: string;
+  variantName?: string;
+  modifierIds: string[];
+  addonNames: string[];
+  quantity: number;
+  unitPriceMinor: number;
+  notes: string;
+}
+
+export type PosSettlementPayMode = 'CASH' | 'CARD' | 'DUE' | 'OTHER' | 'PART';
+export type PosSubmitAction =
+  | 'SAVE'
+  | 'SAVE_PRINT'
+  | 'SAVE_EBILL'
+  | 'KOT'
+  | 'KOT_PRINT'
+  | 'HOLD';
+
+export interface PosOrderMetaState {
+  customerName: string;
+  customerPhone: string;
+  deliveryAddress: string;
+  paxCount: number;
+  orderNote: string;
+  assignedWaiterId: string;
+  assignedWaiterName: string;
+  bogoApplied: boolean;
+  complimentary: boolean;
+  discountPercent: number;
+  discountReason: string;
+  payMode: PosSettlementPayMode;
+  itsPaid: boolean;
+  loyaltyApplied: boolean;
+  sendFeedbackSms: boolean;
+}
+
+export function PosBillingScreen({
+  categories,
+  menuItems,
+  tables,
+  staff,
+  selectedTableId,
+  orderType,
+  editingOrder,
+  cart,
+  meta,
+  onSelectOrderType,
+  onOpenTableView,
+  onPickItem,
+  onUpdateQty,
+  onRemoveLine,
+  onUpdateMeta,
+  onSubmitAction,
+  onClearDraft,
+}: {
+  categories: MenuCategoryDto[];
+  menuItems: MenuItemDto[];
+  tables: DiningTableDto[];
+  staff: StaffMemberDto[];
+  selectedTableId: string;
+  orderType: OrderType;
+  editingOrder: OrderDto | null;
+  cart: PosCartLine[];
+  meta: PosOrderMetaState;
+  onSelectOrderType: (ot: OrderType) => void;
+  onOpenTableView: () => void;
+  onPickItem: (item: MenuItemDto) => void;
+  onUpdateQty: (lineId: string, delta: number) => void;
+  onRemoveLine: (lineId: string) => void;
+  onUpdateMeta: (patch: Partial<PosOrderMetaState>) => void;
+  onSubmitAction: (action: PosSubmitAction) => Promise<void>;
+  onClearDraft: () => void;
+}) {
+  const [selectedCat, setSelectedCat] = useState<string>('FAVORITES');
+  const [searchText, setSearchText] = useState('');
+  const [shortCodeText, setShortCodeText] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const [customerModal, setCustomerModal] = useState(false);
+  const [paxModal, setPaxModal] = useState(false);
+  const [noteModal, setNoteModal] = useState(false);
+  const [waiterModal, setWaiterModal] = useState(false);
+  const [discountModal, setDiscountModal] = useState(false);
+
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const selectedTable = tables.find((t) => t.id === selectedTableId) ?? null;
+
+  const filteredItems = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    const sc = shortCodeText.trim().toLowerCase();
+    return menuItems.filter((item) => {
+      if (sc) {
+        return (item.shortCode ?? '').toLowerCase().includes(sc);
+      }
+      if (q) {
+        return (
+          item.name.toLowerCase().includes(q) ||
+          (item.shortCode ?? '').toLowerCase().includes(q)
+        );
+      }
+      if (selectedCat === 'FAVORITES') {
+        const hasFav = menuItems.some((m) => m.favorite);
+        return hasFav ? Boolean(item.favorite) : true;
+      }
+      if (selectedCat === 'ALL') return true;
+      return item.categoryId === selectedCat;
+    });
+  }, [menuItems, searchText, selectedCat, shortCodeText]);
+
+  const handleShortCodeEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const code = shortCodeText.trim().toLowerCase();
+    if (!code) return;
+    const exact =
+      menuItems.find((m) => (m.shortCode ?? '').toLowerCase() === code) ??
+      filteredItems[0];
+    if (exact) {
+      onPickItem(exact);
+      setShortCodeText('');
+    }
+  };
+
+  const getChannelPriceMinor = (item: MenuItemDto) => {
+    if (orderType === 'DELIVERY') return item.deliveryPriceMinor ?? item.basePriceMinor;
+    if (orderType === 'TAKEAWAY' || orderType === 'ONLINE_PICKUP') {
+      return item.takeawayPriceMinor ?? item.basePriceMinor;
+    }
+    return item.basePriceMinor;
+  };
+
+  const cartEstimateMinor = useMemo(() => {
+    if (meta.complimentary) return 0;
+    const existingMinor = editingOrder ? editingOrder.totals.subtotalMinor : 0;
+    const draftMinor = cart.reduce((sum, l) => sum + l.unitPriceMinor * l.quantity, 0);
+    const gross = existingMinor + draftMinor;
+    if (gross === 0) return 0;
+    const discountPctMinor = Math.round((gross * Math.max(0, meta.discountPercent)) / 100);
+    let bogoMinor = 0;
+    if (meta.bogoApplied) {
+      const totalQty = cart.reduce((q, l) => q + l.quantity, 0);
+      if (totalQty >= 2 && cart.length > 0) {
+        bogoMinor = Math.min(...cart.map((l) => l.unitPriceMinor));
+      }
+    }
+    return Math.max(0, gross - discountPctMinor - bogoMinor);
+  }, [cart, editingOrder, meta.bogoApplied, meta.complimentary, meta.discountPercent]);
+
+  const triggerAction = async (action: PosSubmitAction) => {
+    setSubmitting(true);
+    try {
+      await onSubmitAction(action);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const waiters = staff.filter((s) => ['WAITER', 'HOTEL_MANAGER', 'HOTEL_ADMIN'].includes(s.role));
+
+  return (
+    <div className="pp-billing-grid">
+      {/* Left Category Sidebar */}
+      <aside className="pp-cat-rail">
+        <button
+          type="button"
+          className={`pp-cat-btn ${selectedCat === 'FAVORITES' && !searchText && !shortCodeText ? 'favorite-active' : ''}`}
+          onClick={() => {
+            setSelectedCat('FAVORITES');
+            setSearchText('');
+            setShortCodeText('');
+          }}
+        >
+          Favorite Items
+        </button>
+        <button
+          type="button"
+          className={`pp-cat-btn ${selectedCat === 'ALL' && !searchText && !shortCodeText ? 'active' : ''}`}
+          onClick={() => {
+            setSelectedCat('ALL');
+            setSearchText('');
+            setShortCodeText('');
+          }}
+        >
+          All Categories
+        </button>
+        {categories.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            className={`pp-cat-btn ${selectedCat === c.id && !searchText && !shortCodeText ? 'active' : ''}`}
+            onClick={() => {
+              setSelectedCat(c.id);
+              setSearchText('');
+              setShortCodeText('');
+            }}
+          >
+            {c.name}
+          </button>
+        ))}
+      </aside>
+
+      {/* Center Search & Item Tiles */}
+      <section className="pp-menu-pane">
+        <div className="pp-search-strip">
+          <div className="pp-search-box">
+            <Search size={15} color="#9ca3af" />
+            <input
+              ref={searchRef}
+              placeholder="Search Item (e.g. Sandwich, Pizza, Paneer)"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+            />
+            {searchText && (
+              <button
+                type="button"
+                style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#6b7280', fontWeight: 700 }}
+                onClick={() => setSearchText('')}
+              >
+                ×
+              </button>
+            )}
+          </div>
+          <div className="pp-search-box">
+            <input
+              placeholder="Short Code (Enter)"
+              value={shortCodeText}
+              onChange={(e) => setShortCodeText(e.target.value)}
+              onKeyDown={handleShortCodeEnter}
+            />
+            {shortCodeText && (
+              <button
+                type="button"
+                style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#6b7280', fontWeight: 700 }}
+                onClick={() => setShortCodeText('')}
+              >
+                ×
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="pp-items-grid">
+          {filteredItems.map((item) => {
+            const diet = item.dietaryType ?? (item.vegetarian ? 'VEG' : 'NON_VEG');
+            const dietClass = diet === 'NON_VEG' ? 'non-veg' : diet === 'EGG' ? 'egg' : '';
+            return (
+              <button
+                key={item.id}
+                type="button"
+                disabled={!item.available}
+                className={`pp-item-tile ${dietClass} ${!item.available ? 'unavailable' : ''}`}
+                onClick={() => onPickItem(item)}
+              >
+                <div style={{ fontWeight: 600, fontSize: 13, color: '#1f2937', lineHeight: 1.3 }}>
+                  {item.name}
+                </div>
+                <div className="k-between" style={{ marginTop: 6, fontSize: 11, color: '#6b7280' }}>
+                  <span>{formatMoneyMinor(getChannelPriceMinor(item), item.currency)}</span>
+                  {item.shortCode && <span className="k-mono">{item.shortCode}</span>}
+                </div>
+              </button>
+            );
+          })}
+          {filteredItems.length === 0 && (
+            <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: 40, color: '#6b7280' }}>
+              No matching menu items found.
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Right Order & Settlement Panel */}
+      <aside className="pp-cart-pane">
+        <div className="pp-mode-tabs">
+          <button
+            type="button"
+            className={`pp-mode-tab ${orderType === 'DINE_IN' ? 'active' : ''}`}
+            onClick={() => onSelectOrderType('DINE_IN')}
+          >
+            Dine In
+          </button>
+          <button
+            type="button"
+            className={`pp-mode-tab ${orderType === 'DELIVERY' ? 'active' : ''}`}
+            onClick={() => onSelectOrderType('DELIVERY')}
+          >
+            Delivery
+          </button>
+          <button
+            type="button"
+            className={`pp-mode-tab ${orderType === 'TAKEAWAY' || orderType === 'ONLINE_PICKUP' ? 'active' : ''}`}
+            onClick={() => onSelectOrderType('TAKEAWAY')}
+          >
+            Pick Up
+          </button>
+        </div>
+
+        <div className="pp-meta-strip">
+          <button type="button" className="pp-meta-btn" onClick={onOpenTableView} title="Switch Table">
+            <Utensils size={14} />
+            <strong style={{ color: '#d92b2b' }}>
+              {orderType === 'DINE_IN' ? (selectedTable ? selectedTable.tableNumber : 'Walk-In') : orderType}
+            </strong>
+          </button>
+          <button type="button" className="pp-meta-btn" onClick={() => setCustomerModal(true)} title="Guest Details">
+            <User size={15} />
+            <span>{meta.customerName ? meta.customerName.slice(0, 8) : 'Guest'}</span>
+          </button>
+          <button type="button" className="pp-meta-btn" onClick={() => setPaxModal(true)} title="Pax Count">
+            <Users size={15} />
+            <span>{meta.paxCount} Pax</span>
+          </button>
+          <button type="button" className="pp-meta-btn" onClick={() => setNoteModal(true)} title="Order Note">
+            <Edit3 size={15} />
+            <span>{meta.orderNote ? 'Note ✓' : 'Note'}</span>
+          </button>
+          <button type="button" className="pp-meta-btn" onClick={() => setWaiterModal(true)} title="Assign Waiter">
+            <UserCheck size={15} />
+            <span>{meta.assignedWaiterName ? meta.assignedWaiterName.split(' ')[0] : 'Waiter'}</span>
+          </button>
+          <div className="pp-floor-pill">
+            {selectedTable ? selectedTable.sectionName : (orderType === 'DELIVERY' ? 'Delivery' : 'Counter')}
+          </div>
+        </div>
+
+        {editingOrder && (
+          <div
+            style={{
+              background: '#eff6ff',
+              borderBottom: '1px solid #bfdbfe',
+              padding: '6px 10px',
+              fontSize: 12,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
+            <span>
+              Active Order: <strong>{editingOrder.orderNumber}</strong> ({editingOrder.status})
+            </span>
+            <button
+              type="button"
+              style={{ border: 'none', background: 'transparent', color: '#dc2626', fontWeight: 700, cursor: 'pointer', fontSize: 11.5 }}
+              onClick={onClearDraft}
+            >
+              Clear / New
+            </button>
+          </div>
+        )}
+
+        <div className="pp-cart-header-row">
+          <span>Items</span>
+          <span style={{ textAlign: 'center' }}>Qty.</span>
+          <span style={{ textAlign: 'right' }}>Price</span>
+        </div>
+
+        <div className="pp-cart-lines">
+          {editingOrder && editingOrder.items.map((snap) => (
+            <div key={snap.lineId} className="pp-cart-row" style={{ background: '#fafafa', opacity: 0.9 }}>
+              <span className="k-badge k-badge-info" style={{ padding: '2px 4px', fontSize: 9 }}>KOT</span>
+              <div>
+                <div style={{ fontWeight: 600 }}>
+                  {snap.nameSnapshot}
+                  {snap.variantName ? ` (${snap.variantName})` : ''}
+                </div>
+                {snap.modifiers && snap.modifiers.length > 0 && (
+                  <div style={{ fontSize: 11, color: '#6b7280' }}>+ {snap.modifiers.map((m) => m.name).join(', ')}</div>
+                )}
+              </div>
+              <div style={{ textAlign: 'center', fontWeight: 700 }}>{snap.quantity}</div>
+              <div style={{ textAlign: 'right' }}>
+                <strong>{formatMoneyMinor((snap.unitPriceMinor + snap.modifierTotalMinor) * snap.quantity)}</strong>
+              </div>
+            </div>
+          ))}
+
+          {cart.map((line) => (
+            <div key={line.id} className="pp-cart-row">
+              <button
+                type="button"
+                className="pp-remove-x"
+                title="Remove item"
+                onClick={() => onRemoveLine(line.id)}
+              >
+                ×
+              </button>
+              <div>
+                <div style={{ fontWeight: 600, color: '#111827' }}>
+                  {line.menuItem.name}
+                  {line.variantName ? ` (${line.variantName})` : ''}
+                </div>
+                {line.addonNames.length > 0 && (
+                  <div style={{ fontSize: 11, color: '#4b5563' }}>+ {line.addonNames.join(', ')}</div>
+                )}
+                {line.notes && (
+                  <div style={{ fontSize: 11, color: '#b45309' }}>Note: {line.notes}</div>
+                )}
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'center' }}>
+                <div className="pp-qty-step">
+                  <button type="button" onClick={() => onUpdateQty(line.id, -1)}>−</button>
+                  <span>{line.quantity}</span>
+                  <button type="button" onClick={() => onUpdateQty(line.id, 1)}>+</button>
+                </div>
+              </div>
+              <div style={{ textAlign: 'right' }}>
+                <div style={{ fontWeight: 700 }}>{formatMoneyMinor(line.unitPriceMinor * line.quantity)}</div>
+                <div style={{ fontSize: 10.5, color: '#6b7280' }}>{formatMoneyMinor(line.unitPriceMinor)}</div>
+              </div>
+            </div>
+          ))}
+
+          {cart.length === 0 && !editingOrder && (
+            <div style={{ textAlign: 'center', padding: '56px 16px', color: '#9ca3af' }}>
+              <Utensils size={38} style={{ opacity: 0.4, marginBottom: 8 }} />
+              <div style={{ fontWeight: 600, color: '#6b7280' }}>No Item Selected</div>
+              <div style={{ fontSize: 12, marginTop: 4 }}>Please select items from left menu</div>
+            </div>
+          )}
+        </div>
+
+        {/* Settlement Footer matching Screenshot 2 & 3 */}
+        <div className="pp-settlement-footer">
+          <div className="k-between">
+            <div className="k-row" style={{ gap: 6 }}>
+              <button
+                type="button"
+                className="pp-btn-red"
+                style={{ padding: '4px 9px', fontSize: 11.5, background: meta.bogoApplied ? '#16a34a' : '#d92b2b', borderColor: 'transparent' }}
+                onClick={() => onUpdateMeta({ bogoApplied: !meta.bogoApplied })}
+              >
+                {meta.bogoApplied ? 'Bogo Active ✓' : 'Bogo Offer'}
+              </button>
+              <button
+                type="button"
+                className="pp-btn-red"
+                style={{ padding: '4px 9px', fontSize: 11.5 }}
+                onClick={() => setDiscountModal(true)}
+              >
+                {meta.discountPercent > 0 ? `Disc ${meta.discountPercent}%` : 'Discount / Split'}
+              </button>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={meta.complimentary}
+                  onChange={(e) => onUpdateMeta({ complimentary: e.target.checked })}
+                />
+                Complimentary
+              </label>
+            </div>
+            <div style={{ fontSize: 15, fontWeight: 800 }}>
+              Total <span style={{ color: '#fbbf24', marginLeft: 4 }}>{formatMoneyMinor(cartEstimateMinor)}</span>
+            </div>
+          </div>
+
+          <div className="k-row" style={{ justifyContent: 'space-between', fontSize: 12, borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: 6 }}>
+            {(['CASH', 'CARD', 'DUE', 'OTHER', 'PART'] as PosSettlementPayMode[]).map((mode) => (
+              <label key={mode} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                <input
+                  type="radio"
+                  name="posPayMode"
+                  checked={meta.payMode === mode}
+                  onChange={() => onUpdateMeta({ payMode: mode })}
+                />
+                {mode === 'CASH' ? 'Cash' : mode === 'CARD' ? 'Card' : mode === 'DUE' ? 'Due' : mode === 'OTHER' ? 'Other' : 'Part'}
+              </label>
+            ))}
+          </div>
+
+          <div className="k-row" style={{ justifyContent: 'space-between', fontSize: 11.5 }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+              <input type="checkbox" checked={meta.itsPaid} onChange={(e) => onUpdateMeta({ itsPaid: e.target.checked })} />
+              It&apos;s Paid
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+              <input type="checkbox" checked={meta.loyaltyApplied} onChange={(e) => onUpdateMeta({ loyaltyApplied: e.target.checked })} />
+              Loyalty
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+              <input type="checkbox" checked={meta.sendFeedbackSms} onChange={(e) => onUpdateMeta({ sendFeedbackSms: e.target.checked })} />
+              Send Feedback SMS
+            </label>
+          </div>
+
+          <div className="pp-action-buttons-row">
+            <button
+              type="button"
+              disabled={submitting || (cart.length === 0 && !editingOrder)}
+              style={{ background: '#d92b2b', color: '#fff' }}
+              onClick={() => void triggerAction('SAVE')}
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              disabled={submitting || (cart.length === 0 && !editingOrder)}
+              style={{ background: '#d92b2b', color: '#fff' }}
+              onClick={() => void triggerAction('SAVE_PRINT')}
+            >
+              Save & Print
+            </button>
+            <button
+              type="button"
+              disabled={submitting || (cart.length === 0 && !editingOrder)}
+              style={{ background: '#d92b2b', color: '#fff' }}
+              onClick={() => void triggerAction('SAVE_EBILL')}
+            >
+              Save & eBill
+            </button>
+            <button
+              type="button"
+              disabled={submitting || cart.length === 0}
+              style={{ background: '#26292e', color: '#fff', borderColor: '#4b5563' }}
+              onClick={() => void triggerAction('KOT')}
+            >
+              KOT
+            </button>
+            <button
+              type="button"
+              disabled={submitting || cart.length === 0}
+              style={{ background: '#26292e', color: '#fff', borderColor: '#4b5563' }}
+              onClick={() => void triggerAction('KOT_PRINT')}
+            >
+              KOT & Print
+            </button>
+            <button
+              type="button"
+              disabled={submitting || (cart.length === 0 && !editingOrder)}
+              style={{ background: '#ffffff', color: '#1f2937' }}
+              onClick={() => void triggerAction('HOLD')}
+            >
+              Hold
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <Modal open={customerModal} title="Guest / Delivery Details" onClose={() => setCustomerModal(false)}>
+        <div className="k-field">
+          <label className="k-label">Customer Name</label>
+          <input className="k-input" value={meta.customerName} onChange={(e) => onUpdateMeta({ customerName: e.target.value })} placeholder="Guest name" />
+        </div>
+        <div className="k-field">
+          <label className="k-label">Mobile Number</label>
+          <input className="k-input" value={meta.customerPhone} onChange={(e) => onUpdateMeta({ customerPhone: e.target.value })} placeholder="+91..." />
+        </div>
+        {orderType === 'DELIVERY' && (
+          <div className="k-field">
+            <label className="k-label">Delivery Address</label>
+            <textarea className="k-textarea" rows={2} value={meta.deliveryAddress} onChange={(e) => onUpdateMeta({ deliveryAddress: e.target.value })} />
+          </div>
+        )}
+        <button type="button" className="pp-btn-red" onClick={() => setCustomerModal(false)}>Done</button>
+      </Modal>
+
+      <Modal open={paxModal} title="Guest Count (Pax)" onClose={() => setPaxModal(false)}>
+        <div className="k-field">
+          <label className="k-label">Number of Guests</label>
+          <input className="k-input" type="number" min={1} max={50} value={meta.paxCount} onChange={(e) => onUpdateMeta({ paxCount: Number(e.target.value) || 1 })} />
+        </div>
+        <button type="button" className="pp-btn-red" onClick={() => setPaxModal(false)}>Save</button>
+      </Modal>
+
+      <Modal open={noteModal} title="Special Order Note" onClose={() => setNoteModal(false)}>
+        <div className="k-field">
+          <label className="k-label">Order Instructions</label>
+          <textarea className="k-textarea" rows={3} value={meta.orderNote} onChange={(e) => onUpdateMeta({ orderNote: e.target.value })} placeholder="Allergy info, less oil, serve together..." />
+        </div>
+        <button type="button" className="pp-btn-red" onClick={() => setNoteModal(false)}>Save Note</button>
+      </Modal>
+
+      <Modal open={waiterModal} title="Assign Waiter / Server" onClose={() => setWaiterModal(false)}>
+        <div className="k-field">
+          <label className="k-label">Waiter</label>
+          <select
+            className="k-select"
+            value={meta.assignedWaiterId}
+            onChange={(e) => {
+              const found = waiters.find((w) => w.userId === e.target.value);
+              onUpdateMeta({ assignedWaiterId: e.target.value, assignedWaiterName: found?.fullName ?? '' });
+            }}
+          >
+            <option value="">Unassigned</option>
+            {waiters.map((w) => (
+              <option key={w.id} value={w.userId}>{w.fullName} ({w.role})</option>
+            ))}
+          </select>
+        </div>
+        <button type="button" className="pp-btn-red" onClick={() => setWaiterModal(false)}>Done</button>
+      </Modal>
+
+      <Modal open={discountModal} title="Apply Discount or Part Payment" onClose={() => setDiscountModal(false)}>
+        <div className="k-grid k-grid-2">
+          <div className="k-field">
+            <label className="k-label">Discount (%)</label>
+            <input
+              className="k-input"
+              type="number"
+              min={0}
+              max={100}
+              value={meta.discountPercent}
+              onChange={(e) => onUpdateMeta({ discountPercent: Math.max(0, Math.min(100, Number(e.target.value) || 0)) })}
+            />
+          </div>
+          <div className="k-field">
+            <label className="k-label">Reason</label>
+            <input className="k-input" value={meta.discountReason} onChange={(e) => onUpdateMeta({ discountReason: e.target.value })} placeholder="Loyalty / Manager ok" />
+          </div>
+        </div>
+        <div className="k-between" style={{ marginTop: 8 }}>
+          <button
+            type="button"
+            className="pp-btn-dark"
+            onClick={() => {
+              onUpdateMeta({ payMode: 'PART' });
+              setDiscountModal(false);
+            }}
+          >
+            Use Part / Split Payment
+          </button>
+          <button type="button" className="pp-btn-red" onClick={() => setDiscountModal(false)}>Apply</button>
+        </div>
+      </Modal>
+    </div>
+  );
+}

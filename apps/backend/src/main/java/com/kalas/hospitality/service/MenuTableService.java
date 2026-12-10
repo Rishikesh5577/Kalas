@@ -1,0 +1,237 @@
+package com.kalas.hospitality.service;
+
+import com.kalas.hospitality.common.ApiException;
+import com.kalas.hospitality.domain.*;
+import com.kalas.hospitality.repository.*;
+import com.kalas.hospitality.security.TenantPrincipal;
+import org.springframework.stereotype.Service;
+
+import java.time.Instant;
+import java.util.*;
+
+@Service
+public class MenuTableService {
+    private final MenuCategoryRepository categoryRepo;
+    private final MenuItemRepository menuItemRepo;
+    private final FloorSectionRepository sectionRepo;
+    private final DiningTableRepository tableRepo;
+    private final AuditService auditService;
+
+    public MenuTableService(
+            MenuCategoryRepository categoryRepo,
+            MenuItemRepository menuItemRepo,
+            FloorSectionRepository sectionRepo,
+            DiningTableRepository tableRepo,
+            AuditService auditService) {
+        this.categoryRepo = categoryRepo;
+        this.menuItemRepo = menuItemRepo;
+        this.sectionRepo = sectionRepo;
+        this.tableRepo = tableRepo;
+        this.auditService = auditService;
+    }
+
+    public List<MenuCategory> listCategories(String tenantId) {
+        return categoryRepo.findByTenantIdOrderBySortOrderAsc(tenantId);
+    }
+
+    public MenuCategory saveCategory(TenantPrincipal actor, MenuCategory category) {
+        category.setTenantId(actor.tenantId());
+        if (category.getId() == null) category.setId(UUID.randomUUID().toString());
+        return categoryRepo.save(category);
+    }
+
+    public List<Map<String, Object>> listMenuItems(String tenantId) {
+        Map<String, String> catNames = new HashMap<>();
+        categoryRepo.findByTenantIdOrderBySortOrderAsc(tenantId).forEach(c -> catNames.put(c.getId(), c.getName()));
+        return menuItemRepo.findByTenantId(tenantId).stream().map(item -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", item.getId());
+            m.put("tenantId", item.getTenantId());
+            m.put("branchId", item.getBranchId());
+            m.put("categoryId", item.getCategoryId());
+            m.put("categoryName", catNames.getOrDefault(item.getCategoryId(), "Uncategorized"));
+            m.put("name", item.getName());
+            m.put("description", item.getDescription());
+            m.put("basePriceMinor", item.getBasePriceMinor());
+            m.put("takeawayPriceMinor", item.getTakeawayPriceMinor());
+            m.put("deliveryPriceMinor", item.getDeliveryPriceMinor());
+            m.put("currency", item.getCurrency());
+            m.put("taxRateBps", item.getTaxRateBps());
+            m.put("station", item.getStation());
+            m.put("vegetarian", item.isVegetarian());
+            m.put("dietaryType", item.getDietaryType());
+            m.put("shortCode", item.getShortCode());
+            m.put("favorite", item.isFavorite());
+            m.put("available", item.isAvailable());
+            m.put("prepTimeMinutes", item.getPrepTimeMinutes());
+            m.put("variants", item.getVariants());
+            m.put("modifiers", item.getModifiers());
+            m.put("addonGroups", item.getAddonGroups());
+            m.put("imageUrl", item.getImageUrl());
+            return m;
+        }).toList();
+    }
+
+    public MenuItem createMenuItem(TenantPrincipal actor, MenuItem item) {
+        item.setId(UUID.randomUUID().toString());
+        item.setTenantId(actor.tenantId());
+        normalizeIds(item);
+        item.setCreatedAt(Instant.now());
+        item.setUpdatedAt(Instant.now());
+        MenuItem saved = menuItemRepo.save(item);
+        auditService.record(actor, actor.tenantId(), item.getBranchId(), "MENU_ITEM_CREATED", "MenuItem", saved.getId(), "Created item", null, saved.getName());
+        return saved;
+    }
+
+    public record MenuItemPatchRequest(
+            String categoryId,
+            String name,
+            String description,
+            Long basePriceMinor,
+            Long takeawayPriceMinor,
+            Long deliveryPriceMinor,
+            Integer taxRateBps,
+            String station,
+            Boolean vegetarian,
+            String dietaryType,
+            String shortCode,
+            Boolean favorite,
+            Boolean available,
+            Integer prepTimeMinutes,
+            List<MenuItem.MenuVariant> variants,
+            List<MenuItem.MenuModifier> modifiers,
+            List<MenuItem.AddonGroup> addonGroups,
+            String imageUrl) {}
+
+    public MenuItem updateMenuItem(TenantPrincipal actor, String itemId, MenuItemPatchRequest patch) {
+        MenuItem item = menuItemRepo.findByIdAndTenantId(itemId, actor.tenantId())
+                .orElseThrow(() -> ApiException.notFound("MENU_ITEM_NOT_FOUND", "Menu item not found."));
+        String oldName = item.getName();
+        long oldPrice = item.getBasePriceMinor();
+        if (patch.name() != null) item.setName(patch.name());
+        if (patch.description() != null) item.setDescription(patch.description());
+        if (patch.basePriceMinor() != null && patch.basePriceMinor() >= 0) item.setBasePriceMinor(patch.basePriceMinor());
+        if (patch.takeawayPriceMinor() != null) item.setTakeawayPriceMinor(patch.takeawayPriceMinor());
+        if (patch.deliveryPriceMinor() != null) item.setDeliveryPriceMinor(patch.deliveryPriceMinor());
+        if (patch.taxRateBps() != null && patch.taxRateBps() >= 0) item.setTaxRateBps(patch.taxRateBps());
+        if (patch.station() != null) item.setStation(patch.station());
+        if (patch.categoryId() != null) item.setCategoryId(patch.categoryId());
+        if (patch.shortCode() != null) item.setShortCode(patch.shortCode().trim().toUpperCase());
+        if (patch.dietaryType() != null) {
+            item.setDietaryType(patch.dietaryType());
+        } else if (patch.vegetarian() != null) {
+            item.setVegetarian(patch.vegetarian());
+        }
+        if (patch.favorite() != null) item.setFavorite(patch.favorite());
+        if (patch.available() != null) item.setAvailable(patch.available());
+        if (patch.prepTimeMinutes() != null && patch.prepTimeMinutes() > 0) item.setPrepTimeMinutes(patch.prepTimeMinutes());
+        if (patch.variants() != null) item.setVariants(patch.variants());
+        if (patch.modifiers() != null) item.setModifiers(patch.modifiers());
+        if (patch.addonGroups() != null) item.setAddonGroups(patch.addonGroups());
+        if (patch.imageUrl() != null) item.setImageUrl(patch.imageUrl());
+        normalizeIds(item);
+        item.touch();
+        MenuItem saved = menuItemRepo.save(item);
+        auditService.record(actor, actor.tenantId(), item.getBranchId(), "MENU_ITEM_UPDATED", "MenuItem", itemId,
+                "Updated menu item / pricing", oldName + ":" + oldPrice, saved.getName() + ":" + saved.getBasePriceMinor());
+        return saved;
+    }
+
+    private void normalizeIds(MenuItem item) {
+        if (item.getVariants() != null) {
+            for (MenuItem.MenuVariant v : item.getVariants()) {
+                if (v.getId() == null || v.getId().isBlank()) v.setId("var-" + UUID.randomUUID().toString().substring(0, 8));
+            }
+        }
+        if (item.getModifiers() != null) {
+            for (MenuItem.MenuModifier m : item.getModifiers()) {
+                if (m.getId() == null || m.getId().isBlank()) m.setId("mod-" + UUID.randomUUID().toString().substring(0, 8));
+            }
+        }
+        if (item.getAddonGroups() != null) {
+            for (MenuItem.AddonGroup g : item.getAddonGroups()) {
+                if (g.getId() == null || g.getId().isBlank()) g.setId("grp-" + UUID.randomUUID().toString().substring(0, 8));
+                if (g.getOptions() != null) {
+                    for (MenuItem.AddonOption o : g.getOptions()) {
+                        if (o.getId() == null || o.getId().isBlank()) o.setId("opt-" + UUID.randomUUID().toString().substring(0, 8));
+                    }
+                }
+            }
+        }
+    }
+
+    public MenuItem toggleAvailability(TenantPrincipal actor, String itemId, boolean available) {
+        MenuItem item = menuItemRepo.findByIdAndTenantId(itemId, actor.tenantId())
+                .orElseThrow(() -> ApiException.notFound("MENU_ITEM_NOT_FOUND", "Menu item not found."));
+        item.setAvailable(available);
+        item.touch();
+        return menuItemRepo.save(item);
+    }
+
+    public List<FloorSection> listSections(String tenantId, String branchId) {
+        return sectionRepo.findByTenantIdAndBranchId(tenantId, branchId);
+    }
+
+    public FloorSection createSection(TenantPrincipal actor, String branchId, FloorSection req) {
+        req.setId(UUID.randomUUID().toString());
+        req.setTenantId(actor.tenantId());
+        req.setBranchId(branchId);
+        return sectionRepo.save(req);
+    }
+
+    public List<DiningTable> listTables(String tenantId, String branchId) {
+        return tableRepo.findByTenantIdAndBranchIdOrderByTableNumberAsc(tenantId, branchId);
+    }
+
+    public DiningTable createTable(TenantPrincipal actor, String branchId, DiningTable req) {
+        req.setId(UUID.randomUUID().toString());
+        req.setTenantId(actor.tenantId());
+        req.setBranchId(branchId);
+        if (req.getSectionId() != null) {
+            sectionRepo.findByIdAndTenantId(req.getSectionId(), actor.tenantId())
+                    .ifPresent(s -> req.setSectionName(s.getName()));
+        }
+        return tableRepo.save(req);
+    }
+
+    public DiningTable assignTable(
+            TenantPrincipal actor,
+            String tableId,
+            String waiterId,
+            String waiterName,
+            String status,
+            Integer guestCount,
+            String reservationName,
+            String reservationPhone,
+            String reservationTime) {
+        DiningTable table = tableRepo.findByIdAndTenantId(tableId, actor.tenantId())
+                .orElseThrow(() -> ApiException.notFound("TABLE_NOT_FOUND", "Table not found."));
+        String oldWaiter = table.getAssignedWaiterName();
+        if (waiterId != null) {
+            table.setAssignedWaiterId(waiterId);
+            table.setAssignedWaiterName(waiterName);
+        }
+        if (reservationName != null) table.setReservationName(reservationName);
+        if (reservationPhone != null) table.setReservationPhone(reservationPhone);
+        if (reservationTime != null) table.setReservationTime(reservationTime);
+        if (status != null) {
+            table.setStatus(status);
+            if ("OCCUPIED".equals(status) && table.getOccupiedSince() == null) {
+                table.setOccupiedSince(Instant.now());
+            } else if ("AVAILABLE".equals(status)) {
+                table.setOccupiedSince(null);
+                table.setActiveOrderId(null);
+                table.setGuestCount(null);
+                table.setReservationName(null);
+                table.setReservationPhone(null);
+                table.setReservationTime(null);
+            }
+        }
+        if (guestCount != null) table.setGuestCount(guestCount);
+        table.touch();
+        DiningTable saved = tableRepo.save(table);
+        auditService.record(actor, actor.tenantId(), table.getBranchId(), "TABLE_ASSIGNED", "DiningTable", tableId,
+                "Table update/assignment", oldWaiter, waiterName != null ? waiterName : status);
+        return saved;
+    }
+}

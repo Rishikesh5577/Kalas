@@ -1,0 +1,744 @@
+import React, { useMemo, useState } from 'react';
+import { Edit3, Plus, Search, Star, Trash2 } from 'lucide-react';
+import type { KalasApiClient } from './core/api';
+import type { MenuAddonGroupDto, MenuCategoryDto, MenuItemDto } from './core/contracts';
+import { formatMoneyMinor } from './core/permissions';
+import { Modal, PageHeader, useToast } from './core/ui';
+
+interface VariantDraft {
+  id: string;
+  name: string;
+  totalPriceRupees: string;
+}
+
+interface AddonOptionDraft {
+  id: string;
+  name: string;
+  priceRupees: string;
+  variantPricesRupees: Record<string, string>;
+  available: boolean;
+}
+
+interface AddonGroupDraft {
+  id: string;
+  name: string;
+  minSelect: number;
+  maxSelect: number;
+  options: AddonOptionDraft[];
+}
+
+interface ItemFormState {
+  id?: string;
+  categoryId: string;
+  name: string;
+  shortCode: string;
+  description: string;
+  dineInRupees: string;
+  takeawayRupees: string;
+  deliveryRupees: string;
+  taxPercent: string;
+  station: string;
+  dietaryType: 'VEG' | 'NON_VEG' | 'EGG';
+  favorite: boolean;
+  available: boolean;
+  prepTimeMinutes: number;
+  variants: VariantDraft[];
+  addonGroups: AddonGroupDraft[];
+}
+
+function toRupeesString(minor?: number | null): string {
+  if (minor === undefined || minor === null) return '';
+  return (minor / 100).toFixed(minor % 100 === 0 ? 0 : 2);
+}
+
+function toMinor(rupeesStr: string, fallback = 0): number {
+  const n = Number(rupeesStr);
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  return Math.round(n * 100);
+}
+
+function makeEmptyForm(defaultCatId: string): ItemFormState {
+  return {
+    categoryId: defaultCatId,
+    name: '',
+    shortCode: '',
+    description: '',
+    dineInRupees: '150',
+    takeawayRupees: '',
+    deliveryRupees: '',
+    taxPercent: '5',
+    station: 'MAIN_KITCHEN',
+    dietaryType: 'VEG',
+    favorite: false,
+    available: true,
+    prepTimeMinutes: 15,
+    variants: [],
+    addonGroups: [],
+  };
+}
+
+function itemToForm(item: MenuItemDto): ItemFormState {
+  const variants: VariantDraft[] = (item.variants ?? []).map((v) => ({
+    id: v.id,
+    name: v.name,
+    totalPriceRupees: toRupeesString(Math.max(0, item.basePriceMinor + v.priceDeltaMinor)),
+  }));
+
+  const addonGroups: AddonGroupDraft[] = (item.addonGroups ?? []).map((g) => ({
+    id: g.id,
+    name: g.name,
+    minSelect: g.minSelect ?? 0,
+    maxSelect: g.maxSelect ?? 4,
+    options: (g.options ?? []).map((o) => {
+      const vp: Record<string, string> = {};
+      if (o.variantPricesMinor) {
+        for (const [vid, val] of Object.entries(o.variantPricesMinor)) {
+          vp[vid] = toRupeesString(val);
+        }
+      }
+      return {
+        id: o.id,
+        name: o.name,
+        priceRupees: toRupeesString(o.priceMinor),
+        variantPricesRupees: vp,
+        available: o.available !== false,
+      };
+    }),
+  }));
+
+  return {
+    id: item.id,
+    categoryId: item.categoryId,
+    name: item.name,
+    shortCode: item.shortCode ?? '',
+    description: item.description ?? '',
+    dineInRupees: toRupeesString(item.basePriceMinor),
+    takeawayRupees: toRupeesString(item.takeawayPriceMinor),
+    deliveryRupees: toRupeesString(item.deliveryPriceMinor),
+    taxPercent: String((item.taxRateBps ?? 500) / 100),
+    station: item.station || 'MAIN_KITCHEN',
+    dietaryType: item.dietaryType ?? (item.vegetarian ? 'VEG' : 'NON_VEG'),
+    favorite: Boolean(item.favorite),
+    available: item.available,
+    prepTimeMinutes: item.prepTimeMinutes || 15,
+    variants,
+    addonGroups,
+  };
+}
+
+export function MenuManagementSection({
+  api,
+  categories,
+  menuItems,
+  onReload,
+}: {
+  api: KalasApiClient;
+  categories: MenuCategoryDto[];
+  menuItems: MenuItemDto[];
+  onReload: () => Promise<void>;
+}) {
+  const { pushToast } = useToast();
+  const [selectedCat, setSelectedCat] = useState('');
+  const [search, setSearch] = useState('');
+  const [catName, setCatName] = useState('');
+  const [editingPriceId, setEditingPriceId] = useState<string | null>(null);
+  const [inlinePriceRupees, setInlinePriceRupees] = useState('');
+  const [modalOpen, setModalOpen] = useState(false);
+  const [form, setForm] = useState<ItemFormState>(() => makeEmptyForm(categories[0]?.id ?? ''));
+
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return menuItems.filter((item) => {
+      if (selectedCat && item.categoryId !== selectedCat) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        (item.shortCode ?? '').toLowerCase().includes(q) ||
+        (item.categoryName ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [menuItems, search, selectedCat]);
+
+  const openCreate = () => {
+    setForm(makeEmptyForm(selectedCat || categories[0]?.id || ''));
+    setModalOpen(true);
+  };
+
+  const openEdit = (item: MenuItemDto) => {
+    setForm(itemToForm(item));
+    setModalOpen(true);
+  };
+
+  const handleSaveCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!catName.trim()) return;
+    await api.post('/api/v1/menu/categories', {
+      name: catName.trim(),
+      sortOrder: categories.length + 1,
+      active: true,
+    });
+    setCatName('');
+    pushToast('Category added', 'success');
+    await onReload();
+  };
+
+  const saveInlinePrice = async (item: MenuItemDto) => {
+    const minor = toMinor(inlinePriceRupees, item.basePriceMinor);
+    await api.patch(`/api/v1/menu/items/${item.id}`, {
+      basePriceMinor: minor,
+      available: item.available,
+      vegetarian: item.vegetarian,
+      dietaryType: item.dietaryType ?? (item.vegetarian ? 'VEG' : 'NON_VEG'),
+      favorite: Boolean(item.favorite),
+    });
+    setEditingPriceId(null);
+    pushToast(`Updated price for ${item.name}`, 'success');
+    await onReload();
+  };
+
+  const handleSaveItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const basePriceMinor = toMinor(form.dineInRupees, 0);
+    const payload = {
+      categoryId: form.categoryId || categories[0]?.id,
+      name: form.name.trim(),
+      shortCode: form.shortCode.trim().toUpperCase(),
+      description: form.description.trim(),
+      basePriceMinor,
+      takeawayPriceMinor: form.takeawayRupees.trim() ? toMinor(form.takeawayRupees) : basePriceMinor,
+      deliveryPriceMinor: form.deliveryRupees.trim() ? toMinor(form.deliveryRupees) : basePriceMinor,
+      currency: 'INR',
+      taxRateBps: Math.round(Number(form.taxPercent || '5') * 100),
+      station: form.station,
+      dietaryType: form.dietaryType,
+      vegetarian: form.dietaryType === 'VEG',
+      favorite: form.favorite,
+      available: form.available,
+      prepTimeMinutes: Number(form.prepTimeMinutes) || 15,
+      variants: form.variants
+        .filter((v) => v.name.trim())
+        .map((v) => ({
+          id: v.id,
+          name: v.name.trim(),
+          priceDeltaMinor: toMinor(v.totalPriceRupees, basePriceMinor) - basePriceMinor,
+        })),
+      modifiers: [],
+      addonGroups: form.addonGroups
+        .filter((g) => g.name.trim())
+        .map((g): MenuAddonGroupDto => ({
+          id: g.id,
+          name: g.name.trim(),
+          minSelect: Math.max(0, Number(g.minSelect) || 0),
+          maxSelect: Math.max(1, Number(g.maxSelect) || 1),
+          options: g.options
+            .filter((o) => o.name.trim())
+            .map((o) => {
+              const variantPricesMinor: Record<string, number> = {};
+              for (const [vid, val] of Object.entries(o.variantPricesRupees)) {
+                if (val.trim() !== '') {
+                  variantPricesMinor[vid] = toMinor(val, 0);
+                }
+              }
+              return {
+                id: o.id,
+                name: o.name.trim(),
+                priceMinor: toMinor(o.priceRupees, 0),
+                variantPricesMinor,
+                available: o.available,
+              };
+            }),
+        })),
+    };
+
+    if (form.id) {
+      await api.patch(`/api/v1/menu/items/${form.id}`, payload);
+      pushToast(`Saved updates to ${payload.name}`, 'success');
+    } else {
+      await api.post('/api/v1/menu/items', payload);
+      pushToast(`Created ${payload.name}`, 'success');
+    }
+    setModalOpen(false);
+    await onReload();
+  };
+
+  return (
+    <>
+      <PageHeader
+        title="Menu Management & Pricing"
+        subtitle="Manage item prices (in ₹), short codes, variations (Small/Medium/Large), addon rules, and availability live across POS & Waiter."
+        actions={
+          <button type="button" className="k-btn k-btn-primary" onClick={openCreate}>
+            <Plus size={15} /> Add Menu Item
+          </button>
+        }
+      />
+
+      <div className="k-card" style={{ marginBottom: 14 }}>
+        <div className="k-between" style={{ gap: 12 }}>
+          <div className="k-row" style={{ flex: 1 }}>
+            <div style={{ position: 'relative', flex: '1 1 240px', maxWidth: 340 }}>
+              <Search size={14} style={{ position: 'absolute', left: 10, top: 11, color: '#6b7280' }} />
+              <input
+                className="k-input"
+                style={{ paddingLeft: 32 }}
+                placeholder="Search item name or short code..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <button
+              type="button"
+              className={`k-btn k-btn-sm ${!selectedCat ? 'k-btn-primary' : ''}`}
+              onClick={() => setSelectedCat('')}
+            >
+              All ({menuItems.length})
+            </button>
+            {categories.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                className={`k-btn k-btn-sm ${selectedCat === c.id ? 'k-btn-primary' : ''}`}
+                onClick={() => setSelectedCat(c.id)}
+              >
+                {c.name}
+              </button>
+            ))}
+          </div>
+          <form className="k-row" onSubmit={(e) => void handleSaveCategory(e)}>
+            <input
+              className="k-input"
+              style={{ width: 170 }}
+              placeholder="New Category..."
+              value={catName}
+              onChange={(e) => setCatName(e.target.value)}
+            />
+            <button type="submit" className="k-btn k-btn-sm">+ Category</button>
+          </form>
+        </div>
+      </div>
+
+      <div className="k-table-wrap">
+        <table className="k-table">
+          <thead>
+            <tr>
+              <th>Type</th>
+              <th>Code</th>
+              <th>Item Name</th>
+              <th>Category</th>
+              <th>Dine-In Price</th>
+              <th>Delivery Price</th>
+              <th>Variants / Addons</th>
+              <th>Favorite</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filteredItems.map((m) => {
+              const diet = m.dietaryType ?? (m.vegetarian ? 'VEG' : 'NON_VEG');
+              const isEditingInline = editingPriceId === m.id;
+              return (
+                <tr key={m.id}>
+                  <td>
+                    <span
+                      className={`k-diet-dot ${diet === 'NON_VEG' ? 'non-veg' : diet === 'EGG' ? 'egg' : ''}`}
+                      title={diet}
+                    />
+                  </td>
+                  <td className="k-mono">{m.shortCode || '-'}</td>
+                  <td>
+                    <strong>{m.name}</strong>
+                    <div className="k-muted">{m.station} {m.taxRateBps ? `· GST ${(m.taxRateBps / 100).toFixed(0)}%` : ''}</div>
+                  </td>
+                  <td>{m.categoryName}</td>
+                  <td>
+                    {isEditingInline ? (
+                      <div className="k-row" style={{ gap: 6 }}>
+                        <input
+                          className="k-input"
+                          style={{ width: 90, padding: '4px 8px' }}
+                          type="number"
+                          step="1"
+                          value={inlinePriceRupees}
+                          onChange={(e) => setInlinePriceRupees(e.target.value)}
+                          autoFocus
+                        />
+                        <button type="button" className="k-btn k-btn-sm k-btn-success" onClick={() => void saveInlinePrice(m)}>Save</button>
+                        <button type="button" className="k-btn k-btn-sm" onClick={() => setEditingPriceId(null)}>Cancel</button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="k-btn k-btn-sm"
+                        title="Click to quick edit Dine-In ₹ price"
+                        onClick={() => {
+                          setEditingPriceId(m.id);
+                          setInlinePriceRupees(toRupeesString(m.basePriceMinor));
+                        }}
+                      >
+                        <strong>{formatMoneyMinor(m.basePriceMinor, m.currency)}</strong>
+                      </button>
+                    )}
+                  </td>
+                  <td>{formatMoneyMinor(m.deliveryPriceMinor ?? m.basePriceMinor, m.currency)}</td>
+                  <td>
+                    <div className="k-row" style={{ gap: 4 }}>
+                      {(m.variants?.length ?? 0) > 0 && (
+                        <span className="k-badge k-badge-info">{m.variants.length} Sizes</span>
+                      )}
+                      {(m.addonGroups?.length ?? 0) > 0 && (
+                        <span className="k-badge k-badge-warning">{m.addonGroups!.length} Addon Grps</span>
+                      )}
+                      {(m.variants?.length ?? 0) === 0 && (m.addonGroups?.length ?? 0) === 0 && (
+                        <span className="k-muted">Simple Item</span>
+                      )}
+                    </div>
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      className="k-btn k-btn-sm"
+                      onClick={async () => {
+                        await api.patch(`/api/v1/menu/items/${m.id}`, {
+                          basePriceMinor: m.basePriceMinor,
+                          available: m.available,
+                          vegetarian: m.vegetarian,
+                          dietaryType: m.dietaryType ?? (m.vegetarian ? 'VEG' : 'NON_VEG'),
+                          favorite: !m.favorite,
+                        });
+                        await onReload();
+                      }}
+                    >
+                      <Star size={14} fill={m.favorite ? '#eab308' : 'none'} color={m.favorite ? '#ca8a04' : '#9ca3af'} />
+                    </button>
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      className={`k-btn k-btn-sm ${m.available ? 'k-btn-success' : 'k-btn-danger'}`}
+                      onClick={async () => {
+                        await api.patch(`/api/v1/menu/items/${m.id}/availability`, { available: !m.available });
+                        await onReload();
+                      }}
+                    >
+                      {m.available ? 'In Stock' : 'Sold Out'}
+                    </button>
+                  </td>
+                  <td>
+                    <button type="button" className="k-btn k-btn-sm" onClick={() => openEdit(m)}>
+                      <Edit3 size={13} /> Edit
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <Modal
+        open={modalOpen}
+        title={form.id ? `Edit Item: ${form.name}` : 'Add New Menu Item'}
+        onClose={() => setModalOpen(false)}
+      >
+        <form onSubmit={(e) => void handleSaveItem(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="k-grid k-grid-2">
+            <div className="k-field">
+              <label className="k-label">Category</label>
+              <select className="k-select" value={form.categoryId} onChange={(e) => setForm({ ...form, categoryId: e.target.value })}>
+                {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            </div>
+            <div className="k-field">
+              <label className="k-label">Short Code (POS Fast Key)</label>
+              <input className="k-input" placeholder="e.g. MFH, PT1" value={form.shortCode} onChange={(e) => setForm({ ...form, shortCode: e.target.value })} />
+            </div>
+          </div>
+
+          <div className="k-field">
+            <label className="k-label">Item Name</label>
+            <input className="k-input" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          </div>
+
+          <div className="k-field">
+            <label className="k-label">Description</label>
+            <input className="k-input" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+          </div>
+
+          <div className="k-grid k-grid-3" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
+            <div className="k-field">
+              <label className="k-label">Dine-In Price (₹)</label>
+              <input className="k-input" type="number" step="0.01" min={0} required value={form.dineInRupees} onChange={(e) => setForm({ ...form, dineInRupees: e.target.value })} />
+            </div>
+            <div className="k-field">
+              <label className="k-label">Pick Up Price (₹)</label>
+              <input className="k-input" type="number" step="0.01" min={0} placeholder="Same" value={form.takeawayRupees} onChange={(e) => setForm({ ...form, takeawayRupees: e.target.value })} />
+            </div>
+            <div className="k-field">
+              <label className="k-label">Delivery Price (₹)</label>
+              <input className="k-input" type="number" step="0.01" min={0} placeholder="Same" value={form.deliveryRupees} onChange={(e) => setForm({ ...form, deliveryRupees: e.target.value })} />
+            </div>
+          </div>
+
+          <div className="k-grid k-grid-3" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
+            <div className="k-field">
+              <label className="k-label">Dietary Strip</label>
+              <select className="k-select" value={form.dietaryType} onChange={(e) => setForm({ ...form, dietaryType: e.target.value as 'VEG' | 'NON_VEG' | 'EGG' })}>
+                <option value="VEG">Veg (Green)</option>
+                <option value="NON_VEG">Non-Veg (Red)</option>
+                <option value="EGG">Egg (Yellow)</option>
+              </select>
+            </div>
+            <div className="k-field">
+              <label className="k-label">Kitchen Station</label>
+              <select className="k-select" value={form.station} onChange={(e) => setForm({ ...form, station: e.target.value })}>
+                <option value="MAIN_KITCHEN">MAIN_KITCHEN</option>
+                <option value="TANDOOR">TANDOOR</option>
+                <option value="BEVERAGES">BEVERAGES</option>
+                <option value="DESSERTS">DESSERTS</option>
+              </select>
+            </div>
+            <div className="k-field">
+              <label className="k-label">GST Tax (%)</label>
+              <input className="k-input" type="number" step="0.5" min={0} value={form.taxPercent} onChange={(e) => setForm({ ...form, taxPercent: e.target.value })} />
+            </div>
+          </div>
+
+          <div className="k-row">
+            <label className="k-row" style={{ fontSize: 13, cursor: 'pointer' }}>
+              <input type="checkbox" checked={form.favorite} onChange={(e) => setForm({ ...form, favorite: e.target.checked })} />
+              Favorite Item (Show in Favorite Items tab)
+            </label>
+            <label className="k-row" style={{ fontSize: 13, cursor: 'pointer' }}>
+              <input type="checkbox" checked={form.available} onChange={(e) => setForm({ ...form, available: e.target.checked })} />
+              Available for ordering
+            </label>
+          </div>
+
+          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 10 }}>
+            <div className="k-between" style={{ marginBottom: 8 }}>
+              <strong style={{ fontSize: 13 }}>Variations / Sizes (Optional)</strong>
+              <button
+                type="button"
+                className="k-btn k-btn-sm"
+                onClick={() =>
+                  setForm({
+                    ...form,
+                    variants: [
+                      ...form.variants,
+                      { id: `var-${Date.now().toString().slice(-5)}-${form.variants.length}`, name: '', totalPriceRupees: form.dineInRupees },
+                    ],
+                  })
+                }
+              >
+                + Add Variation
+              </button>
+            </div>
+            {form.variants.map((v, vi) => (
+              <div key={v.id} className="k-row" style={{ marginBottom: 6 }}>
+                <input
+                  className="k-input"
+                  style={{ flex: 2 }}
+                  placeholder="Size Name (e.g. Small, Medium, Large)"
+                  value={v.name}
+                  onChange={(e) => {
+                    const next = [...form.variants];
+                    next[vi] = { ...v, name: e.target.value };
+                    setForm({ ...form, variants: next });
+                  }}
+                />
+                <input
+                  className="k-input"
+                  style={{ flex: 1 }}
+                  type="number"
+                  step="0.01"
+                  placeholder="Total ₹"
+                  value={v.totalPriceRupees}
+                  onChange={(e) => {
+                    const next = [...form.variants];
+                    next[vi] = { ...v, totalPriceRupees: e.target.value };
+                    setForm({ ...form, variants: next });
+                  }}
+                />
+                <button
+                  type="button"
+                  className="k-btn k-btn-sm k-btn-danger"
+                  onClick={() => setForm({ ...form, variants: form.variants.filter((_, idx) => idx !== vi) })}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 10 }}>
+            <div className="k-between" style={{ marginBottom: 8 }}>
+              <strong style={{ fontSize: 13 }}>Addon Groups & Toppings (Optional)</strong>
+              <button
+                type="button"
+                className="k-btn k-btn-sm"
+                onClick={() =>
+                  setForm({
+                    ...form,
+                    addonGroups: [
+                      ...form.addonGroups,
+                      { id: `grp-${Date.now().toString().slice(-5)}-${form.addonGroups.length}`, name: 'Addons', minSelect: 0, maxSelect: 4, options: [] },
+                    ],
+                  })
+                }
+              >
+                + Add Addon Group
+              </button>
+            </div>
+            {form.addonGroups.map((grp, gi) => (
+              <div key={grp.id} style={{ border: '1px solid var(--border)', borderRadius: 6, padding: 10, marginBottom: 8, background: '#f9fafb' }}>
+                <div className="k-row" style={{ marginBottom: 8 }}>
+                  <input
+                    className="k-input"
+                    style={{ flex: 2 }}
+                    placeholder="Group Name (e.g. Pizza Addons)"
+                    value={grp.name}
+                    onChange={(e) => {
+                      const next = [...form.addonGroups];
+                      next[gi] = { ...grp, name: e.target.value };
+                      setForm({ ...form, addonGroups: next });
+                    }}
+                  />
+                  <input
+                    className="k-input"
+                    style={{ width: 72 }}
+                    type="number"
+                    min={0}
+                    title="Min Select"
+                    placeholder="Min"
+                    value={grp.minSelect}
+                    onChange={(e) => {
+                      const next = [...form.addonGroups];
+                      next[gi] = { ...grp, minSelect: Number(e.target.value) };
+                      setForm({ ...form, addonGroups: next });
+                    }}
+                  />
+                  <input
+                    className="k-input"
+                    style={{ width: 72 }}
+                    type="number"
+                    min={1}
+                    title="Max Select"
+                    placeholder="Max"
+                    value={grp.maxSelect}
+                    onChange={(e) => {
+                      const next = [...form.addonGroups];
+                      next[gi] = { ...grp, maxSelect: Number(e.target.value) };
+                      setForm({ ...form, addonGroups: next });
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="k-btn k-btn-sm"
+                    onClick={() => {
+                      const next = [...form.addonGroups];
+                      next[gi] = {
+                        ...grp,
+                        options: [
+                          ...grp.options,
+                          { id: `opt-${Date.now().toString().slice(-5)}-${grp.options.length}`, name: '', priceRupees: '30', variantPricesRupees: {}, available: true },
+                        ],
+                      };
+                      setForm({ ...form, addonGroups: next });
+                    }}
+                  >
+                    + Addon
+                  </button>
+                  <button
+                    type="button"
+                    className="k-btn k-btn-sm k-btn-danger"
+                    onClick={() => setForm({ ...form, addonGroups: form.addonGroups.filter((_, idx) => idx !== gi) })}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+
+                {grp.options.map((opt, oi) => (
+                  <div key={opt.id} style={{ paddingTop: 6, borderTop: '1px dashed var(--border)', marginTop: 6 }}>
+                    <div className="k-row">
+                      <input
+                        className="k-input"
+                        style={{ flex: 2 }}
+                        placeholder="Addon name (e.g. Cheese Burst)"
+                        value={opt.name}
+                        onChange={(e) => {
+                          const next = [...form.addonGroups];
+                          const opts = [...grp.options];
+                          opts[oi] = { ...opt, name: e.target.value };
+                          next[gi] = { ...grp, options: opts };
+                          setForm({ ...form, addonGroups: next });
+                        }}
+                      />
+                      <input
+                        className="k-input"
+                        style={{ width: 96 }}
+                        type="number"
+                        step="0.01"
+                        placeholder="Default ₹"
+                        value={opt.priceRupees}
+                        onChange={(e) => {
+                          const next = [...form.addonGroups];
+                          const opts = [...grp.options];
+                          opts[oi] = { ...opt, priceRupees: e.target.value };
+                          next[gi] = { ...grp, options: opts };
+                          setForm({ ...form, addonGroups: next });
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="k-btn k-btn-sm k-btn-danger"
+                        onClick={() => {
+                          const next = [...form.addonGroups];
+                          next[gi] = { ...grp, options: grp.options.filter((_, idx) => idx !== oi) };
+                          setForm({ ...form, addonGroups: next });
+                        }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                    {form.variants.length > 0 && (
+                      <div className="k-row" style={{ marginTop: 6, paddingLeft: 6 }}>
+                        {form.variants.filter((v) => v.name.trim()).map((v) => (
+                          <label key={v.id} style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 4 }}>
+                            <span>{v.name} ₹</span>
+                            <input
+                              className="k-input"
+                              style={{ width: 64, padding: '2px 6px', fontSize: 11.5 }}
+                              type="number"
+                              step="0.01"
+                              placeholder={opt.priceRupees}
+                              value={opt.variantPricesRupees[v.id] ?? ''}
+                              onChange={(e) => {
+                                const next = [...form.addonGroups];
+                                const opts = [...grp.options];
+                                opts[oi] = {
+                                  ...opt,
+                                  variantPricesRupees: { ...opt.variantPricesRupees, [v.id]: e.target.value },
+                                };
+                                next[gi] = { ...grp, options: opts };
+                                setForm({ ...form, addonGroups: next });
+                              }}
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+
+          <button type="submit" className="k-btn k-btn-primary" style={{ marginTop: 8 }}>
+            {form.id ? 'Save Item & Pricing Changes' : 'Create Menu Item'}
+          </button>
+        </form>
+      </Modal>
+    </>
+  );
+}

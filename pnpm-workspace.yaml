@@ -1,0 +1,8 @@
+packages:
+  - "apps/super-admin-web"
+  - "apps/hotel-admin-web"
+  - "apps/manager-web"
+  - "apps/cashier-web"
+  - "apps/waiter-web"
+  - "apps/kitchen-display-web"
+  - "apps/customer-web"
