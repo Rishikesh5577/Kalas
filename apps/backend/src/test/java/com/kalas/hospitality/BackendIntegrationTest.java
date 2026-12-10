@@ -376,6 +376,145 @@ class BackendIntegrationTest {
                                     """))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.data.status").value("AVAILABLE"));
+
+            // Platform Operator Creation & Tenant Owner Password Reset
+            MvcResult createdPlatRes = mockMvc.perform(post("/api/v1/platform/users")
+                            .header("Authorization", "Bearer " + superAdminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"fullName": "Ops Lead", "email": "opslead@kalas.io", "role": "PLATFORM_OPERATIONS", "password": "OpsPassword#1", "mfaEnabled": false}
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.role").value("PLATFORM_OPERATIONS"))
+                    .andReturn();
+            assertTrue(createdPlatRes.getResponse().getContentAsString().contains("opslead@kalas.io"));
+
+            MvcResult opsLogin = mockMvc.perform(post("/api/v1/auth/login")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"email": "opslead@kalas.io", "password": "OpsPassword#1", "deviceId": "super-admin-web"}
+                                    """))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String opsTok = objectMapper.readTree(opsLogin.getResponse().getContentAsString()).path("data").path("accessToken").asText();
+            mockMvc.perform(post("/api/v1/platform/users")
+                            .header("Authorization", "Bearer " + opsTok)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"fullName": "Unauthorized", "email": "x@kalas.io", "role": "PLATFORM_SUPPORT", "password": "Secret#123"}
+                                    """))
+                    .andExpect(status().isForbidden());
+
+            MvcResult tenantsRes = mockMvc.perform(get("/api/v1/platform/tenants")
+                            .header("Authorization", "Bearer " + superAdminToken))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            JsonNode tenantsNode = objectMapper.readTree(tenantsRes.getResponse().getContentAsString()).path("data");
+            String coastalId = null;
+            for (JsonNode tn : tenantsNode) {
+                if ("owner@coastal.io".equals(tn.path("ownerEmail").asText())) {
+                    coastalId = tn.path("id").asText();
+                    break;
+                }
+            }
+            assertNotNull(coastalId);
+
+            mockMvc.perform(post("/api/v1/platform/tenants/" + coastalId + "/reset-owner-password")
+                            .header("Authorization", "Bearer " + superAdminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"newPassword": "CoastalReset#99"}
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.reset").value(true));
+
+            mockMvc.perform(post("/api/v1/auth/login")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"email": "owner@coastal.io", "password": "CoastalReset#99", "deviceId": "hotel-admin-web"}
+                                    """))
+                    .andExpect(status().isOk());
+
+            // Hotel Admin Staff Role/Branch Update + Reset Password + Manager Toggle Duty + Self-Service Change Password
+            MvcResult staffListRes = mockMvc.perform(get("/api/v1/staff?branchId=" + t2.getBranchId())
+                            .header("Authorization", "Bearer " + ownerToken))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String newCashierMemId = null;
+            for (JsonNode st : objectMapper.readTree(staffListRes.getResponse().getContentAsString()).path("data")) {
+                if ("newcashier@saffron.io".equals(st.path("email").asText())) {
+                    newCashierMemId = st.path("id").asText();
+                    break;
+                }
+            }
+            assertNotNull(newCashierMemId);
+
+            mockMvc.perform(patch("/api/v1/staff/" + newCashierMemId)
+                            .header("Authorization", "Bearer " + ownerToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"maxDiscountPercent": 15, "branchIds": ["%s"]}
+                                    """.formatted(t2.getBranchId())))
+                    .andExpect(status().isOk());
+
+            mockMvc.perform(post("/api/v1/staff/" + newCashierMemId + "/reset-password")
+                            .header("Authorization", "Bearer " + ownerToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"newPassword": "CashierReset#77"}
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.reset").value(true));
+
+            MvcResult mgrLogin = mockMvc.perform(post("/api/v1/auth/login")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"email": "newmanager@saffron.io", "password": "ManagerSecret#26", "deviceId": "manager-web"}
+                                    """))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String mgrToken = objectMapper.readTree(mgrLogin.getResponse().getContentAsString()).path("data").path("accessToken").asText();
+
+            mockMvc.perform(patch("/api/v1/staff/" + newCashierMemId + "/duty")
+                            .header("Authorization", "Bearer " + mgrToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"onDuty": false}
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.onDuty").value(false));
+
+            MvcResult resetCashierLogin = mockMvc.perform(post("/api/v1/auth/login")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"email": "newcashier@saffron.io", "password": "CashierReset#77", "deviceId": "cashier-web"}
+                                    """))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String resetCashierTok = objectMapper.readTree(resetCashierLogin.getResponse().getContentAsString()).path("data").path("accessToken").asText();
+
+            mockMvc.perform(post("/api/v1/auth/change-password")
+                            .header("Authorization", "Bearer " + resetCashierTok)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"currentPassword": "CashierReset#77", "newPassword": "SelfChanged#88"}
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.changed").value(true));
+
+            mockMvc.perform(post("/api/v1/auth/login")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"email": "newcashier@saffron.io", "password": "CashierReset#77", "deviceId": "cashier-web"}
+                                    """))
+                    .andExpect(status().isUnauthorized());
+
+            mockMvc.perform(post("/api/v1/auth/login")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"email": "newcashier@saffron.io", "password": "SelfChanged#88", "deviceId": "cashier-web"}
+                                    """))
+                    .andExpect(status().isOk());
         } finally {
             mongoTemplate.getDb().drop();
         }

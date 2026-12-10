@@ -65,7 +65,7 @@ public class BusinessController {
 
     @GetMapping("/staff")
     public ApiResponse<List<Map<String, Object>>> listStaff(@RequestParam(required = false) String branchId) {
-        TenantPrincipal actor = guard.requireAnyTenantPermission("staff.read_branch", "tables.assign");
+        TenantPrincipal actor = guard.requireAnyTenantPermission("staff.manage", "staff.read_branch", "tables.assign");
         return ApiResponse.ok(businessService.listStaff(actor.tenantId(), branchId));
     }
 
@@ -75,13 +75,31 @@ public class BusinessController {
         return ApiResponse.ok(businessService.inviteStaff(actor, req));
     }
 
-    public record UpdateStaffBody(String status, Boolean onDuty, Integer maxDiscountPercent) {}
+    public record UpdateStaffBody(String status, Boolean onDuty, Integer maxDiscountPercent, String role, List<String> branchIds) {}
+    public record ResetStaffPasswordBody(String newPassword) {}
+    public record DutyBody(boolean onDuty) {}
 
     @PatchMapping("/staff/{membershipId}")
     public ApiResponse<Map<String, Object>> updateStaff(@PathVariable String membershipId, @RequestBody UpdateStaffBody body) {
         TenantPrincipal actor = guard.requireTenantPermission("staff.manage");
-        businessService.updateStaffMembership(actor, membershipId, body.status(), body.onDuty(), body.maxDiscountPercent());
+        businessService.updateStaffMembership(actor, membershipId, body.status(), body.onDuty(), body.maxDiscountPercent(), body.role(), body.branchIds());
         return ApiResponse.ok(Map.of("updated", true));
+    }
+
+    @PostMapping("/staff/{membershipId}/reset-password")
+    public ApiResponse<Map<String, Object>> resetStaffPassword(
+            @PathVariable String membershipId,
+            @RequestBody ResetStaffPasswordBody body) {
+        TenantPrincipal actor = guard.requireTenantPermission("staff.manage");
+        return ApiResponse.ok(businessService.resetStaffPassword(actor, membershipId, body != null ? body.newPassword() : null));
+    }
+
+    @PatchMapping("/staff/{membershipId}/duty")
+    public ApiResponse<Map<String, Object>> toggleStaffDuty(
+            @PathVariable String membershipId,
+            @RequestBody DutyBody body) {
+        TenantPrincipal actor = guard.requireAnyTenantPermission("shifts.manage", "staff.manage", "staff.read_branch");
+        return ApiResponse.ok(businessService.toggleStaffDuty(actor, membershipId, body != null && body.onDuty()));
     }
 
     @GetMapping("/menu/categories")

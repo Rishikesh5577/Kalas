@@ -273,7 +273,14 @@ public class BusinessService {
         return Map.of("id", m.getId(), "userId", user.getId(), "email", email, "fullName", user.getFullName(), "role", m.getRole(), "status", m.getStatus(), "branchIds", m.getBranchIds());
     }
 
-    public void updateStaffMembership(TenantPrincipal actor, String membershipId, String status, Boolean onDuty, Integer maxDiscountPercent) {
+    public void updateStaffMembership(
+            TenantPrincipal actor,
+            String membershipId,
+            String status,
+            Boolean onDuty,
+            Integer maxDiscountPercent,
+            String role,
+            List<String> branchIds) {
         Membership m = membershipRepo.findByIdAndTenantId(membershipId, actor.tenantId())
                 .orElseThrow(() -> ApiException.notFound("STAFF_NOT_FOUND", "Staff membership not found."));
         if (status != null) {
@@ -287,10 +294,79 @@ public class BusinessService {
         }
         if (onDuty != null) m.setOnDuty(onDuty);
         if (maxDiscountPercent != null) m.setMaxDiscountPercent(maxDiscountPercent);
+        if (role != null && !role.isBlank()) {
+            List<String> allowedRoles = List.of(
+                    PermissionCatalog.HOTEL_ADMIN,
+                    PermissionCatalog.HOTEL_MANAGER,
+                    PermissionCatalog.CASHIER,
+                    PermissionCatalog.WAITER,
+                    PermissionCatalog.KITCHEN_STAFF
+            );
+            if (!allowedRoles.contains(role)) {
+                throw ApiException.badRequest("INVALID_ROLE", "Unsupported staff role: " + role);
+            }
+            m.setRole(role);
+            m.setPermissions(PermissionCatalog.defaultPermissionsForRole(role));
+        }
+        if (branchIds != null) {
+            List<String> validBranchIds = branchRepo.findByTenantId(actor.tenantId()).stream()
+                    .map(Branch::getId)
+                    .toList();
+            for (String bid : branchIds) {
+                if (!validBranchIds.contains(bid)) {
+                    throw ApiException.forbidden("BRANCH_ACCESS_DENIED", "Branch does not belong to this hotel.");
+                }
+            }
+            m.setBranchIds(branchIds);
+            if (!branchIds.isEmpty() && (m.getDefaultBranchId() == null || !branchIds.contains(m.getDefaultBranchId()))) {
+                m.setDefaultBranchId(branchIds.getFirst());
+            } else if (branchIds.isEmpty()) {
+                m.setDefaultBranchId(null);
+            }
+        }
         m.setUpdatedAt(Instant.now());
         membershipRepo.save(m);
         auditService.record(actor, actor.tenantId(), m.getDefaultBranchId(), "STAFF_UPDATED", "Membership", membershipId,
-                "Staff membership updated", null, Map.of("status", m.getStatus(), "onDuty", m.isOnDuty()));
+                "Staff membership updated", null, Map.of("status", m.getStatus(), "onDuty", m.isOnDuty(), "role", m.getRole()));
+    }
+
+    public Map<String, Object> resetStaffPassword(TenantPrincipal actor, String membershipId, String newPassword) {
+        if (newPassword == null || newPassword.trim().length() < 6) {
+            throw ApiException.badRequest("INVALID_PASSWORD", "New password must be at least 6 characters.");
+        }
+        Membership m = membershipRepo.findByIdAndTenantId(membershipId, actor.tenantId())
+                .orElseThrow(() -> ApiException.notFound("STAFF_NOT_FOUND", "Staff membership not found."));
+        UserAccount u = userRepo.findById(m.getUserId())
+                .orElseThrow(() -> ApiException.notFound("USER_NOT_FOUND", "Staff user account not found."));
+        u.setPasswordHash(passwordEncoder.encode(newPassword.trim()));
+        u.setUpdatedAt(Instant.now());
+        userRepo.save(u);
+        sessionRepo.findByUserId(u.getId()).forEach(s -> {
+            s.setRevoked(true);
+            sessionRepo.save(s);
+        });
+        auditService.record(actor, actor.tenantId(), m.getDefaultBranchId(), "STAFF_PASSWORD_RESET", "UserAccount", u.getId(),
+                "Hotel Admin reset staff password", null, u.getEmailNormalized());
+        return Map.of("reset", true, "email", u.getEmailNormalized());
+    }
+
+    public Map<String, Object> toggleStaffDuty(TenantPrincipal actor, String membershipId, boolean onDuty) {
+        Membership m = membershipRepo.findByIdAndTenantId(membershipId, actor.tenantId())
+                .orElseThrow(() -> ApiException.notFound("STAFF_NOT_FOUND", "Staff membership not found."));
+        if (!PermissionCatalog.HOTEL_ADMIN.equals(actor.role()) && PermissionCatalog.HOTEL_ADMIN.equals(m.getRole())) {
+            throw ApiException.forbidden("FORBIDDEN", "Only Hotel Admin can update owner duty status.");
+        }
+        if (!PermissionCatalog.HOTEL_ADMIN.equals(actor.role()) && actor.branchId() != null && !actor.branchId().isBlank()) {
+            if (m.getBranchIds() != null && !m.getBranchIds().isEmpty() && !m.getBranchIds().contains(actor.branchId())) {
+                throw ApiException.forbidden("BRANCH_ACCESS_DENIED", "Staff member is not assigned to active branch.");
+            }
+        }
+        m.setOnDuty(onDuty);
+        m.setUpdatedAt(Instant.now());
+        membershipRepo.save(m);
+        auditService.record(actor, actor.tenantId(), actor.branchId() != null ? actor.branchId() : m.getDefaultBranchId(),
+                "STAFF_DUTY_UPDATED", "Membership", membershipId, "Updated staff shift duty status", null, onDuty);
+        return Map.of("id", m.getId(), "onDuty", m.isOnDuty());
     }
 
     public Map<String, Object> financialAndSalesSummary(String tenantId, String branchId) {

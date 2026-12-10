@@ -1,6 +1,7 @@
-import React from 'react';
-import { LogOut, Wifi, WifiOff } from 'lucide-react';
+import React, { useState } from 'react';
+import { Lock, LogOut, Wifi, WifiOff } from 'lucide-react';
 import { type NodeTargetMode, useAuth } from './AuthContext';
+import { Modal, useToast } from './components';
 
 export interface NavSectionItem {
   id: string;
@@ -34,7 +35,37 @@ export function AppShell({
   topbarExtra?: React.ReactNode;
   children: React.ReactNode;
 }) {
-  const { user, branches, activeBranchId, setActiveBranchId, nodeMode, setNodeMode, logout } = useAuth();
+  const { api, user, branches, activeBranchId, setActiveBranchId, nodeMode, setNodeMode, logout } = useAuth();
+  const { pushToast } = useToast();
+  const [pwOpen, setPwOpen] = useState(false);
+  const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  const [pwSaving, setPwSaving] = useState(false);
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (pwForm.newPassword.trim().length < 6) {
+      pushToast('New password must be at least 6 characters', 'error');
+      return;
+    }
+    if (pwForm.newPassword !== pwForm.confirmPassword) {
+      pushToast('New passwords do not match', 'error');
+      return;
+    }
+    setPwSaving(true);
+    try {
+      await api.post('/api/v1/auth/change-password', {
+        currentPassword: pwForm.currentPassword,
+        newPassword: pwForm.newPassword,
+      });
+      pushToast('Password changed successfully', 'success');
+      setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      setPwOpen(false);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to change password', 'error');
+    } finally {
+      setPwSaving(false);
+    }
+  };
 
   return (
     <div className="k-shell">
@@ -65,9 +96,17 @@ export function AppShell({
             <div style={{ color: '#9ca3af', marginTop: 2 }}>{user.activeRole.replace(/_/g, ' ')}</div>
             <button
               type="button"
-              onClick={() => void logout()}
+              onClick={() => setPwOpen(true)}
               className="k-btn k-btn-sm"
               style={{ marginTop: 10, width: '100%', background: 'rgba(255,255,255,0.08)', color: '#fff', borderColor: 'rgba(255,255,255,0.16)' }}
+            >
+              <Lock size={14} /> Change Password
+            </button>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="k-btn k-btn-sm"
+              style={{ marginTop: 6, width: '100%', background: 'rgba(255,255,255,0.08)', color: '#fff', borderColor: 'rgba(255,255,255,0.16)' }}
             >
               <LogOut size={14} /> Sign Out
             </button>
@@ -124,6 +163,49 @@ export function AppShell({
         </header>
         <main className="k-content">{children}</main>
       </div>
+
+      <Modal open={pwOpen} title="Change Account Password" onClose={() => setPwOpen(false)}>
+        <form onSubmit={handleChangePassword}>
+          <div className="k-field">
+            <label className="k-label">Current Password</label>
+            <input
+              className="k-input"
+              type="password"
+              required
+              value={pwForm.currentPassword}
+              onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
+            />
+          </div>
+          <div className="k-field">
+            <label className="k-label">New Password (min 6 chars)</label>
+            <input
+              className="k-input"
+              type="password"
+              required
+              minLength={6}
+              value={pwForm.newPassword}
+              onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
+            />
+          </div>
+          <div className="k-field">
+            <label className="k-label">Confirm New Password</label>
+            <input
+              className="k-input"
+              type="password"
+              required
+              minLength={6}
+              value={pwForm.confirmPassword}
+              onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })}
+            />
+          </div>
+          <div className="k-row" style={{ justifyContent: 'flex-end' }}>
+            <button type="button" className="k-btn" onClick={() => setPwOpen(false)}>Cancel</button>
+            <button type="submit" className="k-btn k-btn-primary" disabled={pwSaving}>
+              {pwSaving ? 'Updating...' : 'Update Password'}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

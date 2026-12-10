@@ -209,6 +209,30 @@ public class AuthService {
                 .toList();
     }
 
+    public record ChangePasswordRequest(String currentPassword, String newPassword) {}
+
+    public Map<String, Object> changePassword(TenantPrincipal principal, ChangePasswordRequest req) {
+        if (req == null || req.currentPassword() == null || req.newPassword() == null || req.newPassword().trim().length() < 6) {
+            throw ApiException.badRequest("INVALID_PASSWORD", "New password must be at least 6 characters.");
+        }
+        UserAccount user = userRepo.findById(principal.userId())
+                .orElseThrow(() -> ApiException.notFound("USER_NOT_FOUND", "User not found."));
+        if (!passwordEncoder.matches(req.currentPassword(), user.getPasswordHash())) {
+            throw ApiException.unauthorized("INVALID_CREDENTIALS", "Current password is incorrect.");
+        }
+        user.setPasswordHash(passwordEncoder.encode(req.newPassword().trim()));
+        user.setUpdatedAt(Instant.now());
+        userRepo.save(user);
+
+        sessionRepo.findByUserId(user.getId()).forEach(s -> {
+            s.setRevoked(true);
+            sessionRepo.save(s);
+        });
+        auditService.record(principal, principal.tenantId(), principal.branchId(),
+                "PASSWORD_CHANGED", "UserAccount", user.getId(), "Self-service password change", null, user.getEmailNormalized());
+        return Map.of("changed", true);
+    }
+
     private Map<String, Object> issueTokens(UserAccount user, Membership selected, List<Membership> allMemberships, String deviceId) {
         String activeBranchId = selected.getDefaultBranchId();
         if ((activeBranchId == null || activeBranchId.isBlank()) && selected.getTenantId() != null) {

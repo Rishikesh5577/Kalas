@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  ArrowRightLeft,
   Bell,
   CheckCircle,
   ClipboardList,
@@ -14,24 +13,39 @@ import {
 import {
   AppShell,
   LoginView,
-  Modal,
-  PageHeader,
-  StatusBadge,
   useAuth,
   useOfflineQueue,
+  usePanelRoute,
   useRealtimeBranch,
   useToast,
 } from './core/ui';
-import { formatMoneyMinor } from './core/permissions';
 import { VariationAddonModal, type WaiterSelectedLine } from './VariationAddonModal';
-import type {
-  DiningTableDto,
-  MenuCategoryDto,
-  MenuItemDto,
-  OrderDto,
-} from './core/contracts';
+import type { DiningTableDto, MenuCategoryDto, MenuItemDto, OrderDto } from './core/contracts';
+import { MyTablesPage } from './pages/MyTablesPage';
+import { FloorPlanPage } from './pages/FloorPlanPage';
+import { NewOrderPage, type WaiterDraftLine } from './pages/NewOrderPage';
+import { ActiveOrdersPage } from './pages/ActiveOrdersPage';
+import { KitchenStatusPage } from './pages/KitchenStatusPage';
+import { ReadyOrdersPage } from './pages/ReadyOrdersPage';
+import { BillRequestPage } from './pages/BillRequestPage';
+import { NotificationsPage } from './pages/NotificationsPage';
+import { ShiftProfilePage } from './pages/ShiftProfilePage';
 
-const NAV = [
+const ROUTES = [
+  'my-tables',
+  'floor',
+  'new-order',
+  'active',
+  'kitchen',
+  'ready',
+  'bill-req',
+  'notifications',
+  'profile',
+] as const;
+
+type WaiterRoute = (typeof ROUTES)[number];
+
+const NAV: { id: WaiterRoute; label: string; icon: React.ReactNode }[] = [
   { id: 'my-tables', label: 'My Tables', icon: <Utensils size={16} /> },
   { id: 'floor', label: 'Floor Plan', icon: <Grid size={16} /> },
   { id: 'new-order', label: 'New Order', icon: <PlusCircle size={16} /> },
@@ -43,24 +57,12 @@ const NAV = [
   { id: 'profile', label: 'My Shift / Profile', icon: <User size={16} /> },
 ];
 
-interface DraftLine {
-  id: string;
-  menuItem: MenuItemDto;
-  variantId?: string;
-  variantName?: string;
-  modifierIds: string[];
-  addonNames: string[];
-  unitPriceMinor: number;
-  quantity: number;
-  notes: string;
-}
-
 export default function App() {
   const { api, user, loading, activeBranchId, accessToken } = useAuth();
   const { pushToast } = useToast();
   const offline = useOfflineQueue('kalas:waiter:outbox', api);
 
-  const [section, setSection] = useState('my-tables');
+  const [section, setSection] = usePanelRoute(ROUTES, 'my-tables');
   const [tables, setTables] = useState<DiningTableDto[]>([]);
   const [categories, setCategories] = useState<MenuCategoryDto[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItemDto[]>([]);
@@ -68,21 +70,16 @@ export default function App() {
   const [notifications, setNotifications] = useState<{ id: string; text: string; time: string }[]>([]);
 
   const [selectedTableId, setSelectedTableId] = useState('');
-  const [selectedCatId, setSelectedCatId] = useState('FAVORITES');
-  const [itemSearch, setItemSearch] = useState('');
-  const [shortCode, setShortCode] = useState('');
-  const [draftLines, setDraftLines] = useState<DraftLine[]>(() => {
+  const [draftLines, setDraftLines] = useState<WaiterDraftLine[]>(() => {
     try {
       const raw = localStorage.getItem('kalas:waiter:draft');
-      return raw ? (JSON.parse(raw) as DraftLine[]) : [];
+      return raw ? (JSON.parse(raw) as WaiterDraftLine[]) : [];
     } catch {
       return [];
     }
   });
   const [itemModal, setItemModal] = useState<MenuItemDto | null>(null);
   const [addToOrderTarget, setAddToOrderTarget] = useState<OrderDto | null>(null);
-  const [transferTarget, setTransferTarget] = useState<OrderDto | null>(null);
-  const [transferTableId, setTransferTableId] = useState('');
 
   useEffect(() => {
     localStorage.setItem('kalas:waiter:draft', JSON.stringify(draftLines));
@@ -105,7 +102,6 @@ export default function App() {
       localStorage.setItem('kalas:waiter:cachedTables', JSON.stringify(tbls));
       if (!selectedTableId && tbls.length > 0) setSelectedTableId(tbls[0].id);
     } catch {
-      // fallback to cached menu/tables when offline
       try {
         const cm = localStorage.getItem('kalas:waiter:cachedMenu');
         const ct = localStorage.getItem('kalas:waiter:cachedTables');
@@ -219,12 +215,12 @@ export default function App() {
       const result = await offline.executeOrQueue<OrderDto>({
         endpoint: addToOrderTarget ? `/api/v1/orders/${addToOrderTarget.id}/items` : '/api/v1/orders',
         payload: addToOrderTarget ? { items: payload.items } : payload,
-        description: addToOrderTarget ? `Add ${draftLines.length} items to ${addToOrderTarget.orderNumber}` : `New Dine-In Order`,
+        description: addToOrderTarget ? `Add ${draftLines.length} items to ${addToOrderTarget.orderNumber}` : 'New Dine-In Order',
       });
       setDraftLines([]);
       setAddToOrderTarget(null);
       if (!result.synced) {
-        pushToast('Queued offline locally â€” NOT yet visible to kitchen staff until synced!', 'info');
+        pushToast('Queued offline locally — NOT yet visible to kitchen staff until synced!', 'info');
       } else {
         pushToast(
           saveAsDraft
@@ -243,6 +239,17 @@ export default function App() {
   const myTables = tables.filter((t) => !t.assignedWaiterId || t.assignedWaiterId === user.id || user.activeRole !== 'WAITER');
   const readyOrders = orders.filter((o) => o.status === 'READY' || o.items.some((i) => i.kitchenStatus === 'READY'));
 
+  const handleSelectTable = (tableId: string, existingOrder: OrderDto | null) => {
+    setSelectedTableId(tableId);
+    setAddToOrderTarget(existingOrder);
+    setSection('new-order');
+  };
+
+  const handleAddItems = (o: OrderDto) => {
+    setAddToOrderTarget(o);
+    setSection('new-order');
+  };
+
   return (
     <AppShell
       brandTitle="Kalas Waiter"
@@ -259,7 +266,7 @@ export default function App() {
                 : undefined,
       }))}
       activeSection={section}
-      onSelectSection={setSection}
+      onSelectSection={(id) => setSection(id as WaiterRoute)}
       wsConnected={connected}
       pendingOfflineCount={offline.queue.length}
     >
@@ -274,334 +281,48 @@ export default function App() {
         </div>
       )}
 
-      {(section === 'my-tables' || section === 'floor') && (() => {
-        const visibleTables = section === 'my-tables' ? myTables : tables;
-        const grouped = new Map<string, DiningTableDto[]>();
-        for (const t of visibleTables) {
-          const key = t.sectionName || 'Dining Floor';
-          const list = grouped.get(key) ?? [];
-          list.push(t);
-          grouped.set(key, list);
-        }
-        return (
-          <>
-            <PageHeader
-              title={section === 'my-tables' ? 'My Table View' : 'Full Floor Plan'}
-              subtitle="Tap a table to start an order or add items to an active table."
-            />
-            {Array.from(grouped.entries()).map(([secName, secTables]) => (
-              <div key={secName}>
-                <div className="ppw-floor-title">{secName}</div>
-                <div className="ppw-table-grid">
-                  {secTables.map((t) => {
-                    const ord = orders.find((o) => o.tableId === t.id && !['PAID', 'CANCELLED'].includes(o.status));
-                    const tileCls =
-                      t.status === 'RESERVED'
-                        ? 'reserved'
-                        : ord?.status === 'BILLED' || t.status === 'BILL_REQUESTED'
-                          ? 'billed'
-                          : ord && (ord.status === 'IN_KITCHEN' || (ord.kotCount ?? 0) > 0)
-                            ? 'kot'
-                            : ord || t.status === 'OCCUPIED'
-                              ? 'occupied'
-                              : '';
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        className={`ppw-table-tile ${tileCls}`}
-                        onClick={() => {
-                          setSelectedTableId(t.id);
-                          setAddToOrderTarget(ord ?? null);
-                          setSection('new-order');
-                        }}
-                      >
-                        <strong style={{ fontSize: 15 }}>{t.tableNumber}</strong>
-                        <span style={{ fontSize: 11, marginTop: 3 }}>
-                          {ord ? formatMoneyMinor(ord.totals.totalMinor) : `${t.capacity} Seats`}
-                        </span>
-                        <span style={{ fontSize: 10, opacity: 0.75, marginTop: 2 }}>
-                          {ord ? ord.status : t.status}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </>
-        );
-      })()}
-
-      {section === 'new-order' && (() => {
-        const filteredWaiterItems = menuItems.filter((m) => {
-          const sc = shortCode.trim().toLowerCase();
-          if (sc) return (m.shortCode ?? '').toLowerCase().includes(sc);
-          const q = itemSearch.trim().toLowerCase();
-          if (q) return m.name.toLowerCase().includes(q) || (m.shortCode ?? '').toLowerCase().includes(q);
-          if (selectedCatId === 'FAVORITES') return menuItems.some((x) => x.favorite) ? Boolean(m.favorite) : true;
-          if (!selectedCatId || selectedCatId === 'ALL') return true;
-          return m.categoryId === selectedCatId;
-        });
-        const draftTotal = draftLines.reduce((sum, l) => sum + (l.unitPriceMinor ?? l.menuItem.basePriceMinor) * l.quantity, 0);
-
-        return (
-          <>
-            <PageHeader
-              title={addToOrderTarget ? `Add KOT Items to ${addToOrderTarget.orderNumber}` : 'Take Table Order'}
-              subtitle="Simple category & short-code ordering; menu cached locally for Wi-Fi drops."
-            />
-            <div className="ppw-order-layout">
-              <div className="ppw-cat-rail">
-                <button
-                  type="button"
-                  className={`ppw-cat-btn ${selectedCatId === 'FAVORITES' && !itemSearch ? 'fav' : ''}`}
-                  onClick={() => { setSelectedCatId('FAVORITES'); setItemSearch(''); setShortCode(''); }}
-                >
-                  Favorite Items
-                </button>
-                <button
-                  type="button"
-                  className={`ppw-cat-btn ${selectedCatId === 'ALL' && !itemSearch ? 'active' : ''}`}
-                  onClick={() => { setSelectedCatId('ALL'); setItemSearch(''); setShortCode(''); }}
-                >
-                  All Items
-                </button>
-                {categories.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    className={`ppw-cat-btn ${selectedCatId === c.id && !itemSearch ? 'active' : ''}`}
-                    onClick={() => { setSelectedCatId(c.id); setItemSearch(''); setShortCode(''); }}
-                  >
-                    {c.name}
-                  </button>
-                ))}
-              </div>
-
-              <div>
-                <div className="k-row" style={{ marginBottom: 10 }}>
-                  <input
-                    className="k-input"
-                    style={{ flex: 2 }}
-                    placeholder="Search Item..."
-                    value={itemSearch}
-                    onChange={(e) => setItemSearch(e.target.value)}
-                  />
-                  <input
-                    className="k-input"
-                    style={{ flex: 1 }}
-                    placeholder="Short Code (Enter)"
-                    value={shortCode}
-                    onChange={(e) => setShortCode(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key !== 'Enter') return;
-                      e.preventDefault();
-                      const match =
-                        menuItems.find((m) => (m.shortCode ?? '').toLowerCase() === shortCode.trim().toLowerCase()) ??
-                        filteredWaiterItems[0];
-                      if (match) {
-                        openAddDialog(match);
-                        setShortCode('');
-                      }
-                    }}
-                  />
-                </div>
-                <div className="ppw-item-grid">
-                  {filteredWaiterItems.map((m) => {
-                    const diet = m.dietaryType ?? (m.vegetarian ? 'VEG' : 'NON_VEG');
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        disabled={!m.available}
-                        className={`ppw-item-tile ${diet === 'NON_VEG' ? 'non-veg' : diet === 'EGG' ? 'egg' : ''}`}
-                        onClick={() => openAddDialog(m)}
-                      >
-                        <strong style={{ fontSize: 13 }}>{m.name}</strong>
-                        <div className="k-between" style={{ marginTop: 6, fontSize: 11.5, color: '#6b7280' }}>
-                          <span>{formatMoneyMinor(m.basePriceMinor, m.currency)}</span>
-                          {m.shortCode && <span className="k-mono">{m.shortCode}</span>}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="k-card" style={{ position: 'sticky', top: 76 }}>
-                <div className="k-between" style={{ marginBottom: 10 }}>
-                  <h3 className="k-card-title" style={{ margin: 0 }}>
-                    {addToOrderTarget ? `Add KOT (${addToOrderTarget.orderNumber})` : 'Table Order'}
-                  </h3>
-                  {addToOrderTarget && (
-                    <button type="button" className="k-btn k-btn-sm" onClick={() => setAddToOrderTarget(null)}>New</button>
-                  )}
-                </div>
-                {!addToOrderTarget && (
-                  <div className="k-field">
-                    <label className="k-label">Table</label>
-                    <select className="k-select" value={selectedTableId} onChange={(e) => setSelectedTableId(e.target.value)}>
-                      {tables.map((t) => <option key={t.id} value={t.id}>Table {t.tableNumber} ({t.status})</option>)}
-                    </select>
-                  </div>
-                )}
-                <div style={{ maxHeight: 280, overflowY: 'auto' }}>
-                  {draftLines.map((d, idx) => (
-                    <div key={d.id ?? idx} style={{ padding: '8px 0', borderBottom: '1px solid var(--border)' }} className="k-between">
-                      <div>
-                        <strong>{d.menuItem.name}{d.variantName ? ` (${d.variantName})` : ''}</strong>
-                        {d.addonNames && d.addonNames.length > 0 && (
-                          <div className="k-muted">+ {d.addonNames.join(', ')}</div>
-                        )}
-                        {d.notes && <div className="k-muted">Note: {d.notes}</div>}
-                        <div className="k-muted">{formatMoneyMinor((d.unitPriceMinor ?? d.menuItem.basePriceMinor) * d.quantity)}</div>
-                      </div>
-                      <div className="k-row">
-                        <button type="button" className="k-btn k-btn-sm" onClick={() => setDraftLines((p) => p.map((x, i) => i === idx ? { ...x, quantity: x.quantity - 1 } : x).filter((x) => x.quantity > 0))}>-</button>
-                        <span>{d.quantity}</span>
-                        <button type="button" className="k-btn k-btn-sm" onClick={() => setDraftLines((p) => p.map((x, i) => i === idx ? { ...x, quantity: x.quantity + 1 } : x))}>+</button>
-                      </div>
-                    </div>
-                  ))}
-                  {draftLines.length === 0 && <div className="k-muted" style={{ padding: '20px 0' }}>Tap menu items to build KOT.</div>}
-                </div>
-                <div className="k-between" style={{ marginTop: 12, fontWeight: 700, fontSize: 14 }}>
-                  <span>Estimated Total</span>
-                  <span>{formatMoneyMinor(draftTotal)}</span>
-                </div>
-                <div className="k-row" style={{ marginTop: 12 }}>
-                  {!addToOrderTarget && (
-                    <button type="button" className="k-btn" style={{ flex: 1 }} disabled={draftLines.length === 0} onClick={() => void submitOrder(true)}>
-                      Hold / Draft
-                    </button>
-                  )}
-                  <button type="button" className="k-btn k-btn-primary" style={{ flex: 2 }} disabled={draftLines.length === 0} onClick={() => void submitOrder(false)}>
-                    {addToOrderTarget ? 'Send Added KOT' : 'Send KOT to Kitchen'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </>
-        );
-      })()}
-
-      {(section === 'active' || section === 'kitchen' || section === 'ready' || section === 'bill-req') && (
-        <>
-          <PageHeader
-            title={
-              section === 'kitchen'
-                ? 'Item-Level Kitchen Status'
-                : section === 'ready'
-                  ? 'Ready Orders to Serve'
-                  : section === 'bill-req'
-                    ? 'Request Table Bill'
-                    : 'Active Orders'
-            }
-            subtitle="Add items incrementally, transfer tables, or request bills from Cashier."
-          />
-          <div className="k-grid k-grid-2">
-            {orders
-              .filter((o) => {
-                if (section === 'ready') return o.status === 'READY';
-                if (section === 'bill-req') return !['PAID', 'CANCELLED', 'DRAFT'].includes(o.status);
-                return !['PAID', 'CANCELLED'].includes(o.status);
-              })
-              .map((o) => (
-                <div key={o.id} className="k-card">
-                  <div className="k-between">
-                    <div>
-                      <strong className="k-mono">{o.orderNumber}</strong> Â· {o.tableNumber ? `Table ${o.tableNumber}` : o.orderType} (rev {o.revision})
-                    </div>
-                    <StatusBadge status={o.status} />
-                  </div>
-                  <div style={{ margin: '10px 0' }}>
-                    {o.items.map((it) => (
-                      <div key={it.lineId} className="k-between" style={{ padding: '4px 0', fontSize: 13 }}>
-                        <span>{it.quantity}x {it.nameSnapshot} {it.variantName ? `(${it.variantName})` : ''}</span>
-                        <StatusBadge status={it.kitchenStatus} />
-                      </div>
-                    ))}
-                  </div>
-                  <div className="k-between" style={{ marginBottom: 10 }}>
-                    <span className="k-muted">Total</span>
-                    <strong>{formatMoneyMinor(o.totals.totalMinor, o.totals.currency)}</strong>
-                  </div>
-                  <div className="k-row">
-                    {o.status === 'DRAFT' && (
-                      <button type="button" className="k-btn k-btn-sm k-btn-primary" onClick={async () => {
-                        await api.post(`/api/v1/orders/${o.id}/confirm`);
-                        pushToast('Draft sent to kitchen', 'success');
-                        await loadData();
-                      }}>Send Draft</button>
-                    )}
-                    {!['BILLED', 'PAID', 'CANCELLED'].includes(o.status) && (
-                      <button type="button" className="k-btn k-btn-sm" onClick={() => { setAddToOrderTarget(o); setSection('new-order'); }}>
-                        + Add Items
-                      </button>
-                    )}
-                    {o.status === 'READY' && (
-                      <button type="button" className="k-btn k-btn-sm k-btn-success" onClick={async () => {
-                        await api.patch(`/api/v1/orders/${o.id}/status`, { status: 'SERVED', reason: 'Served by waiter' });
-                        await loadData();
-                      }}>Mark Served</button>
-                    )}
-                    {o.orderType === 'DINE_IN' && !['PAID', 'CANCELLED'].includes(o.status) && (
-                      <button type="button" className="k-btn k-btn-sm" onClick={() => { setTransferTarget(o); setTransferTableId(''); }}>
-                        <ArrowRightLeft size={13} /> Transfer
-                      </button>
-                    )}
-                    {!['BILL_REQUESTED', 'BILLED', 'PAID', 'CANCELLED', 'DRAFT'].includes(o.status) && (
-                      <button type="button" className="k-btn k-btn-sm k-btn-primary" onClick={async () => {
-                        await api.post(`/api/v1/orders/${o.id}/bill-requests`);
-                        pushToast('Bill requested from Cashier', 'success');
-                        await loadData();
-                      }}>Request Bill</button>
-                    )}
-                    {!['PAID', 'CANCELLED'].includes(o.status) && (
-                      <button type="button" className="k-btn k-btn-sm k-btn-danger" onClick={async () => {
-                        await api.post(`/api/v1/orders/${o.id}/cancel-requests`, { reason: 'Guest changed mind' });
-                        pushToast('Cancel request sent to Manager', 'info');
-                      }}>Request Cancel</button>
-                    )}
-                  </div>
-                </div>
-              ))}
-          </div>
-        </>
+      {section === 'my-tables' && (
+        <MyTablesPage tables={myTables} orders={orders} onSelectTable={handleSelectTable} />
       )}
-
-      {section === 'notifications' && (
-        <>
-          <PageHeader title="Kitchen & Service Notifications" subtitle="Live WebSocket readiness alerts." />
-          <div className="k-card">
-            {notifications.length === 0 ? (
-              <div className="k-muted">No new notifications yet. Kitchen updates appear here in real time.</div>
-            ) : (
-              notifications.map((n) => (
-                <div key={n.id} style={{ padding: '8px 0', borderBottom: '1px solid var(--border)' }} className="k-between">
-                  <strong>{n.text}</strong>
-                  <span className="k-muted">{new Date(n.time).toLocaleTimeString()}</span>
-                </div>
-              ))
-            )}
-          </div>
-        </>
+      {section === 'floor' && (
+        <FloorPlanPage tables={tables} orders={orders} onSelectTable={handleSelectTable} />
       )}
-
+      {section === 'new-order' && (
+        <NewOrderPage
+          categories={categories}
+          menuItems={menuItems}
+          tables={tables}
+          selectedTableId={selectedTableId}
+          onSelectTableId={setSelectedTableId}
+          addToOrderTarget={addToOrderTarget}
+          onClearAddToOrder={() => setAddToOrderTarget(null)}
+          draftLines={draftLines}
+          onUpdateQty={(idx, delta) =>
+            setDraftLines((p) => p.map((x, i) => (i === idx ? { ...x, quantity: x.quantity + delta } : x)).filter((x) => x.quantity > 0))
+          }
+          onPickItem={openAddDialog}
+          onSubmitOrder={submitOrder}
+        />
+      )}
+      {section === 'active' && (
+        <ActiveOrdersPage api={api} orders={orders} tables={tables} onAddItems={handleAddItems} onReload={loadData} pushToast={pushToast} />
+      )}
+      {section === 'kitchen' && (
+        <KitchenStatusPage api={api} orders={orders} tables={tables} onAddItems={handleAddItems} onReload={loadData} pushToast={pushToast} />
+      )}
+      {section === 'ready' && (
+        <ReadyOrdersPage api={api} orders={orders} tables={tables} onAddItems={handleAddItems} onReload={loadData} pushToast={pushToast} />
+      )}
+      {section === 'bill-req' && (
+        <BillRequestPage api={api} orders={orders} tables={tables} onAddItems={handleAddItems} onReload={loadData} pushToast={pushToast} />
+      )}
+      {section === 'notifications' && <NotificationsPage notifications={notifications} />}
       {section === 'profile' && (
-        <>
-          <PageHeader title="My Shift & Offline Queue" subtitle="Cached menu & outbox state for Wi-Fi / LAN interruptions." />
-          <div className="k-card">
-            <div><strong>{user.fullName}</strong> ({user.email})</div>
-            <div className="k-muted" style={{ marginTop: 4 }}>Role: {user.activeRole} Â· Pending Offline Commands: {offline.queue.length}</div>
-            {offline.queue.length > 0 && (
-              <button type="button" className="k-btn k-btn-primary" style={{ marginTop: 12 }} onClick={() => void offline.flushQueue().then(() => loadData())}>
-                Sync {offline.queue.length} Queued Commands
-              </button>
-            )}
-          </div>
-        </>
+        <ShiftProfilePage
+          user={user}
+          queueLength={offline.queue.length}
+          onFlushSync={() => void offline.flushQueue().then(() => loadData())}
+        />
       )}
 
       <VariationAddonModal
@@ -609,33 +330,6 @@ export default function App() {
         onClose={() => setItemModal(null)}
         onSave={confirmLineAdd}
       />
-
-      <Modal open={Boolean(transferTarget)} title={`Transfer ${transferTarget?.orderNumber ?? ''}`} onClose={() => setTransferTarget(null)}>
-        <div className="k-field">
-          <label className="k-label">Target Available Table</label>
-          <select className="k-select" value={transferTableId} onChange={(e) => setTransferTableId(e.target.value)}>
-            <option value="">Select table...</option>
-            {tables.filter((t) => t.status === 'AVAILABLE').map((t) => (
-              <option key={t.id} value={t.id}>Table {t.tableNumber} ({t.sectionName})</option>
-            ))}
-          </select>
-        </div>
-        <button
-          type="button"
-          className="k-btn k-btn-primary"
-          disabled={!transferTableId || !transferTarget}
-          onClick={async () => {
-            if (!transferTarget) return;
-            await api.post(`/api/v1/orders/${transferTarget.id}/transfer-table`, { targetTableId: transferTableId, reason: 'Guest moved table' });
-            pushToast('Table transferred & audited', 'success');
-            setTransferTarget(null);
-            await loadData();
-          }}
-        >
-          Confirm Table Transfer
-        </button>
-      </Modal>
     </AppShell>
   );
 }
-

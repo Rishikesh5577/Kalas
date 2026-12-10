@@ -5,6 +5,7 @@ import {
   Clock,
   FileText,
   Grid2X2,
+  Lock,
   LogOut,
   Menu,
   Plus,
@@ -18,11 +19,9 @@ import './posStyles.css';
 import {
   LoginView,
   Modal,
-  PageHeader,
-  StatCard,
-  StatusBadge,
   useAuth,
   useOfflineQueue,
+  usePanelRoute,
   useRealtimeBranch,
   useToast,
 } from './core/ui';
@@ -41,26 +40,34 @@ import type {
   StaffMemberDto,
   SyncStatusDto,
 } from './core/contracts';
-import { PartPaymentScreen, type SplitTenderLine } from './PartPaymentScreen';
+import { PrintReceiptModal, type PrintPreviewTarget } from './PrintReceiptModal';
+import { VariationAddonModal, type SelectedLineResult } from './VariationAddonModal';
+import { TableViewPage } from './pages/TableViewPage';
 import {
-  PosBillingScreen,
+  PosBillingPage,
   type PosCartLine,
   type PosOrderMetaState,
   type PosSubmitAction,
-} from './PosBillingScreen';
-import { PrintReceiptModal, type PrintPreviewTarget } from './PrintReceiptModal';
-import { TableViewScreen } from './TableViewScreen';
-import { VariationAddonModal, type SelectedLineResult } from './VariationAddonModal';
+} from './pages/PosBillingPage';
+import { PartPaymentPage, type SplitTenderLine } from './pages/PartPaymentPage';
+import { ActiveOrdersPage } from './pages/ActiveOrdersPage';
+import { CashDrawerPage } from './pages/CashDrawerPage';
+import { ShiftControlPage } from './pages/ShiftControlPage';
+import { InvoicesRefundsPage } from './pages/InvoicesRefundsPage';
+import { SyncQueuePage } from './pages/SyncQueuePage';
 
-type PosScreenView =
-  | 'tables'
-  | 'billing'
-  | 'part-payment'
-  | 'active'
-  | 'drawer'
-  | 'shift'
-  | 'reprints'
-  | 'sync';
+const POS_ROUTES = [
+  'tables',
+  'billing',
+  'part-payment',
+  'active',
+  'drawer',
+  'shift',
+  'reprints',
+  'sync',
+] as const;
+
+type PosScreenView = (typeof POS_ROUTES)[number];
 
 function defaultOrderMeta(): PosOrderMetaState {
   return {
@@ -87,9 +94,12 @@ export default function App() {
   const { pushToast } = useToast();
   const offline = useOfflineQueue('kalas:cashier:outbox', api);
 
-  const [view, setView] = useState<PosScreenView>('tables');
+  const [view, setView] = usePanelRoute(POS_ROUTES, 'tables');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [billSearch, setBillSearch] = useState('');
+  const [pwOpen, setPwOpen] = useState(false);
+  const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  const [pwSaving, setPwSaving] = useState(false);
 
   const [orderType, setOrderType] = useState<OrderType>('DINE_IN');
   const [selectedTableId, setSelectedTableId] = useState('');
@@ -111,13 +121,6 @@ export default function App() {
   const [modalItem, setModalItem] = useState<MenuItemDto | null>(null);
   const [selectedInvoice, setSelectedInvoice] = useState<InvoiceDto | null>(null);
   const [printTarget, setPrintTarget] = useState<PrintPreviewTarget | null>(null);
-
-  const [openingFloatMinor, setOpeningFloatMinor] = useState(500000);
-  const [countedCashMinor, setCountedCashMinor] = useState(500000);
-  const [closeNotes, setCloseNotes] = useState('');
-  const [cashMove, setCashMove] = useState({ type: 'CASH_IN', amountMinor: 50000, reason: '' });
-  const [refundTarget, setRefundTarget] = useState<PaymentDto | null>(null);
-  const [refundForm, setRefundForm] = useState({ amountMinor: 0, reason: '' });
 
   const loadData = useCallback(async () => {
     if (!user || !activeBranchId) return;
@@ -417,7 +420,6 @@ export default function App() {
         return;
       }
 
-      // SAVE / SAVE_PRINT / SAVE_EBILL
       let targetOrder: OrderDto;
       if (editingOrder) {
         if (cart.length > 0 && ['HOLD', 'DRAFT'].includes(editingOrder.status)) {
@@ -548,7 +550,6 @@ export default function App() {
 
   return (
     <div className="pp-pos-shell">
-      {/* Top PetPooja POS Header */}
       <header className="pp-topbar no-print">
         <div className="pp-topbar-left">
           <button type="button" className="pp-icon-btn" title="Open POS Menu" onClick={() => setDrawerOpen(true)}>
@@ -608,13 +609,15 @@ export default function App() {
           <button type="button" className={`pp-icon-btn ${view === 'sync' ? 'active' : ''}`} title="Sync & Offline Queue" onClick={() => setView('sync')}>
             <RefreshCw size={17} />
           </button>
+          <button type="button" className="pp-icon-btn" title="Change Password" onClick={() => setPwOpen(true)}>
+            <Lock size={16} />
+          </button>
           <button type="button" className="pp-icon-btn" title="Sign Out" onClick={() => void logout()}>
             <Power size={18} color="#dc2626" />
           </button>
         </div>
       </header>
 
-      {/* Slide-out Drawer Navigation */}
       {drawerOpen && (
         <div className="pp-drawer-backdrop no-print" onClick={() => setDrawerOpen(false)}>
           <div className="pp-drawer" onClick={(e) => e.stopPropagation()}>
@@ -658,9 +661,20 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => {
+                setDrawerOpen(false);
+                setPwOpen(true);
+              }}
+              className="pp-btn-outline"
+              style={{ marginTop: 'auto', marginBottom: 8, justifyContent: 'center', width: '100%' }}
+            >
+              <Lock size={15} /> Change Password
+            </button>
+            <button
+              type="button"
               onClick={() => void logout()}
               className="pp-btn-red"
-              style={{ marginTop: 'auto', justifyContent: 'center' }}
+              style={{ justifyContent: 'center' }}
             >
               <LogOut size={15} /> Sign Out
             </button>
@@ -668,9 +682,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Screens */}
       {view === 'tables' && (
-        <TableViewScreen
+        <TableViewPage
           sections={sections}
           tables={tables}
           orders={orders}
@@ -724,7 +737,7 @@ export default function App() {
       )}
 
       {view === 'billing' && (
-        <PosBillingScreen
+        <PosBillingPage
           categories={categories}
           menuItems={menuItems}
           tables={tables}
@@ -751,8 +764,8 @@ export default function App() {
         />
       )}
 
-      {view === 'part-payment' && selectedInvoice && (
-        <PartPaymentScreen
+      {view === 'part-payment' && (
+        <PartPaymentPage
           invoice={selectedInvoice}
           onBackToOrder={() => setView('tables')}
           onNewOrder={() => {
@@ -761,6 +774,7 @@ export default function App() {
           }}
           onOpenPrint={(inv) => setPrintTarget({ kind: 'INVOICE', invoice: inv })}
           onSubmitSplit={async (tenders: SplitTenderLine[], postAction) => {
+            if (!selectedInvoice) return;
             await api.post('/api/v1/payments/batch', {
               invoiceId: selectedInvoice.id,
               tenders: tenders.map((t) => ({
@@ -786,276 +800,64 @@ export default function App() {
       )}
 
       {view === 'active' && (
-        <div style={{ padding: 20 }}>
-          <PageHeader
-            title="Active, Hold & Live Branch Orders"
-            subtitle="Resume Hold bills, add KOT items, or settle open bills."
-          />
-          <div className="k-table-wrap">
-            <table className="k-table">
-              <thead>
-                <tr>
-                  <th>Order #</th>
-                  <th>Type / Table</th>
-                  <th>Items</th>
-                  <th>Total</th>
-                  <th>Status</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {activeOrdersList.map((o) => {
-                  const inv = invoices.find((i) => i.orderId === o.id);
-                  return (
-                    <tr key={o.id}>
-                      <td className="k-mono"><strong>{o.orderNumber}</strong></td>
-                      <td>{o.tableNumber ? `Table ${o.tableNumber}` : o.orderType}</td>
-                      <td>{o.items.map((i) => `${i.quantity}x ${i.nameSnapshot}`).join(', ')}</td>
-                      <td>{formatMoneyMinor(o.totals.totalMinor, o.totals.currency)}</td>
-                      <td><StatusBadge status={o.status} /></td>
-                      <td>
-                        <div className="k-row">
-                          <button type="button" className="pp-btn-outline" onClick={() => loadOrderIntoBilling(o)}>
-                            Open in POS
-                          </button>
-                          {inv ? (
-                            <button
-                              type="button"
-                              className="pp-btn-red"
-                              onClick={() => {
-                                setSelectedInvoice(inv);
-                                setView('part-payment');
-                              }}
-                            >
-                              Collect / Split
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="pp-btn-dark"
-                              onClick={() => setPrintTarget({ kind: 'KOT', order: o })}
-                            >
-                              KOT Print
-                            </button>
-                          )}
-                          {(o.status === 'HOLD' || o.status === 'DRAFT') && (
-                            <button
-                              type="button"
-                              className="pp-btn-outline"
-                              onClick={async () => {
-                                await api.delete(`/api/v1/orders/${o.id}/hold`);
-                                pushToast(`Discarded Hold order ${o.orderNumber}`, 'info');
-                                await loadData();
-                              }}
-                            >
-                              Discard
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <ActiveOrdersPage
+          api={api}
+          activeOrdersList={activeOrdersList}
+          invoices={invoices}
+          onOpenOrder={(o) => loadOrderIntoBilling(o)}
+          onOpenSplitPayment={(inv) => {
+            setSelectedInvoice(inv);
+            setView('part-payment');
+          }}
+          onPrintTarget={setPrintTarget}
+          onReload={loadData}
+          pushToast={pushToast}
+        />
       )}
 
       {view === 'drawer' && (
-        <div style={{ padding: 20 }}>
-          <PageHeader title="Cash Drawer Movements" subtitle="Record petty cash payouts, safe drops, or float additions." />
-          {activeShift ? (
-            <div className="k-grid k-grid-2">
-              <form className="k-card" onSubmit={async (e) => {
-                e.preventDefault();
-                await api.post(`/api/v1/cash-shifts/${activeShift.id}/movements`, cashMove);
-                pushToast('Cash movement recorded', 'success');
-                setCashMove({ ...cashMove, reason: '' });
-                await loadData();
-              }}>
-                <h3 className="k-card-title">Log Cash Movement</h3>
-                <div className="k-field">
-                  <label className="k-label">Type</label>
-                  <select className="k-select" value={cashMove.type} onChange={(e) => setCashMove({ ...cashMove, type: e.target.value })}>
-                    <option value="CASH_IN">CASH_IN</option>
-                    <option value="CASH_OUT">CASH_OUT</option>
-                    <option value="SAFE_DROP">SAFE_DROP</option>
-                  </select>
-                </div>
-                <div className="k-field"><label className="k-label">Amount (₹)</label><input className="k-input" type="number" step="1" min={1} value={cashMove.amountMinor / 100} onChange={(e) => setCashMove({ ...cashMove, amountMinor: Math.round(Number(e.target.value) * 100) })} /></div>
-                <div className="k-field"><label className="k-label">Reason</label><input className="k-input" required value={cashMove.reason} onChange={(e) => setCashMove({ ...cashMove, reason: e.target.value })} /></div>
-                <button type="submit" className="pp-btn-red">Record Movement</button>
-              </form>
-              <div className="k-card">
-                <h3 className="k-card-title">Current Shift Movements</h3>
-                {activeShift.movements.map((mv) => (
-                  <div key={mv.id} className="k-between" style={{ padding: '7px 0', borderBottom: '1px solid var(--border)' }}>
-                    <div><strong>{mv.type}</strong><div className="k-muted">{mv.reason}</div></div>
-                    <strong>{formatMoneyMinor(mv.amountMinor)}</strong>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <div className="k-banner k-banner-warning">Open a cash shift first under Shift Open / Close.</div>
-          )}
-        </div>
+        <CashDrawerPage
+          api={api}
+          activeShift={activeShift}
+          onReload={loadData}
+          pushToast={pushToast}
+        />
       )}
 
       {view === 'shift' && (
-        <div style={{ padding: 20 }}>
-          <PageHeader title="Cash Shift Open & Close" subtitle="Reconcile expected drawer cash against physical count." />
-          <div className="k-grid k-grid-2">
-            {!activeShift ? (
-              <form className="k-card" onSubmit={async (e) => {
-                e.preventDefault();
-                await api.post('/api/v1/cash-shifts/open', { branchId: activeBranchId, openingFloatMinor });
-                pushToast('Cash shift opened', 'success');
-                await loadData();
-              }}>
-                <h3 className="k-card-title">Open Cash Shift</h3>
-                <div className="k-field"><label className="k-label">Opening Float (₹)</label><input className="k-input" type="number" step="1" value={openingFloatMinor / 100} onChange={(e) => setOpeningFloatMinor(Math.round(Number(e.target.value) * 100))} /></div>
-                <button type="submit" className="pp-btn-red">Open Shift</button>
-              </form>
-            ) : (
-              <form className="k-card" onSubmit={async (e) => {
-                e.preventDefault();
-                await api.post(`/api/v1/cash-shifts/${activeShift.id}/close`, { countedCashMinor, notes: closeNotes });
-                pushToast('Shift closed & reconciled', 'success');
-                await loadData();
-              }}>
-                <h3 className="k-card-title">Close Active Shift</h3>
-                <div>Expected Cash: <strong>{formatMoneyMinor(activeShift.expectedCashMinor)}</strong></div>
-                <div className="k-field" style={{ marginTop: 10 }}><label className="k-label">Counted Cash (₹)</label><input className="k-input" type="number" step="1" value={countedCashMinor / 100} onChange={(e) => setCountedCashMinor(Math.round(Number(e.target.value) * 100))} /></div>
-                <div className="k-field"><label className="k-label">Variance Notes</label><input className="k-input" value={closeNotes} onChange={(e) => setCloseNotes(e.target.value)} /></div>
-                <button type="submit" className="pp-btn-red">Close & Submit Shift</button>
-              </form>
-            )}
-            <div className="k-card">
-              <h3 className="k-card-title">Shift History</h3>
-              {shifts.map((sh) => (
-                <div key={sh.id} className="k-between" style={{ padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
-                  <div><strong>{sh.cashierName}</strong><div className="k-muted">Expected: {formatMoneyMinor(sh.expectedCashMinor)}</div></div>
-                  <StatusBadge status={sh.status} />
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
+        <ShiftControlPage
+          api={api}
+          activeBranchId={activeBranchId}
+          activeShift={activeShift}
+          shifts={shifts}
+          onReload={loadData}
+          pushToast={pushToast}
+        />
       )}
 
       {view === 'reprints' && (
-        <div style={{ padding: 20 }}>
-          <PageHeader title="Invoices, Split Settlement & Refunds" subtitle="Print, reprint (with audit counter), collect part payments, or request refunds." />
-          <div className="k-table-wrap" style={{ marginBottom: 16 }}>
-            <table className="k-table">
-              <thead><tr><th>Invoice</th><th>Order</th><th>Total</th><th>Paid</th><th>Reprints</th><th>Status</th><th>Action</th></tr></thead>
-              <tbody>
-                {invoices.map((i) => (
-                  <tr key={i.id}>
-                    <td className="k-mono">{i.invoiceNumber}</td>
-                    <td className="k-mono">{i.orderNumber}</td>
-                    <td>{formatMoneyMinor(i.totalMinor)}</td>
-                    <td>{formatMoneyMinor(i.paidMinor)}</td>
-                    <td>{i.reprintCount}</td>
-                    <td><StatusBadge status={i.status} /></td>
-                    <td>
-                      <div className="k-row">
-                        <button
-                          type="button"
-                          className="pp-btn-outline"
-                          onClick={() =>
-                            setPrintTarget({
-                              kind: 'INVOICE',
-                              invoice: i,
-                              triggerReprint: async () => {
-                                const updated = await api.post<InvoiceDto>(`/api/v1/bills/${i.id}/reprint`);
-                                setPrintTarget({ kind: 'INVOICE', invoice: updated });
-                                await loadData();
-                              },
-                            })
-                          }
-                        >
-                          Receipt / Print
-                        </button>
-                        {i.status !== 'PAID' && (
-                          <button
-                            type="button"
-                            className="pp-btn-red"
-                            onClick={() => {
-                              setSelectedInvoice(i);
-                              setView('part-payment');
-                            }}
-                          >
-                            Part Pay
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="k-table-wrap">
-            <table className="k-table">
-              <thead><tr><th>Payment Ref</th><th>Method</th><th>Amount</th><th>Status</th><th>Action</th></tr></thead>
-              <tbody>
-                {payments.map((p) => (
-                  <tr key={p.id}>
-                    <td className="k-mono">{p.providerReference}</td>
-                    <td>{p.method}</td>
-                    <td>{formatMoneyMinor(p.amountMinor)}</td>
-                    <td><StatusBadge status={p.status} /></td>
-                    <td>
-                      {p.status === 'CAPTURED' && (
-                        <button type="button" className="pp-btn-red" onClick={() => {
-                          setRefundTarget(p);
-                          setRefundForm({ amountMinor: p.amountMinor, reason: '' });
-                        }}>Request Refund</button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <InvoicesRefundsPage
+          api={api}
+          invoices={invoices}
+          payments={payments}
+          onPrintTarget={setPrintTarget}
+          onOpenPartPay={(inv) => {
+            setSelectedInvoice(inv);
+            setView('part-payment');
+          }}
+          onReload={loadData}
+          pushToast={pushToast}
+        />
       )}
 
       {view === 'sync' && (
-        <div style={{ padding: 20 }}>
-          <PageHeader
-            title="POS Offline Queue & Sync"
-            subtitle="Local browser queue and server sync metrics."
-            actions={
-              <button type="button" className="pp-btn-red" onClick={async () => {
-                const res = await offline.flushQueue();
-                pushToast(`Flushed ${res.flushed} queued commands; ${res.remaining} remaining`, 'info');
-                await loadData();
-              }}>Flush Offline Queue</button>
-            }
-          />
-          {syncStatus && (
-            <div className="k-grid k-grid-4" style={{ marginBottom: 16 }}>
-              <StatCard label="Server Node" value={syncStatus.nodeMode} />
-              <StatCard label="Device Queue" value={offline.queue.length} tone={offline.queue.length > 0 ? 'warning' : 'success'} />
-              <StatCard label="Pending Events" value={syncStatus.pendingEventsCount} />
-              <StatCard label="Cursor Position" value={syncStatus.cursorPosition} />
-            </div>
-          )}
-          <div className="k-card">
-            <h3 className="k-card-title">Pending Device Commands ({offline.queue.length})</h3>
-            {offline.queue.map((cmd) => (
-              <div key={cmd.commandId} className="k-between" style={{ padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
-                <div><strong>{cmd.description}</strong><div className="k-mono k-muted">{cmd.idempotencyKey}</div></div>
-                <StatusBadge status={cmd.status} />
-              </div>
-            ))}
-            {offline.queue.length === 0 && <div className="k-muted">All device commands acknowledged.</div>}
-          </div>
-        </div>
+        <SyncQueuePage
+          syncStatus={syncStatus}
+          queue={offline.queue}
+          onFlush={() => offline.flushQueue()}
+          onReload={loadData}
+          pushToast={pushToast}
+        />
       )}
 
       <VariationAddonModal
@@ -1071,18 +873,72 @@ export default function App() {
         onClose={() => setPrintTarget(null)}
       />
 
-      <Modal open={Boolean(refundTarget)} title="Request Payment Refund" onClose={() => setRefundTarget(null)}>
-        <form onSubmit={async (e) => {
-          e.preventDefault();
-          if (!refundTarget) return;
-          await api.post(`/api/v1/payments/${refundTarget.id}/refund-requests`, refundForm, createIdempotencyKey('refund'));
-          pushToast('Refund request submitted for approval', 'success');
-          setRefundTarget(null);
-          await loadData();
-        }}>
-          <div className="k-field"><label className="k-label">Amount (₹)</label><input className="k-input" type="number" step="0.01" max={(refundTarget?.amountMinor ?? 0) / 100} min={0.01} value={refundForm.amountMinor / 100} onChange={(e) => setRefundForm({ ...refundForm, amountMinor: Math.round(Number(e.target.value) * 100) })} /></div>
-          <div className="k-field"><label className="k-label">Reason</label><input className="k-input" required value={refundForm.reason} onChange={(e) => setRefundForm({ ...refundForm, reason: e.target.value })} /></div>
-          <button type="submit" className="pp-btn-red">Submit Refund Request</button>
+      <Modal open={pwOpen} title="Change Cashier Password" onClose={() => setPwOpen(false)}>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (pwForm.newPassword.trim().length < 6) {
+              pushToast('New password must be at least 6 characters', 'error');
+              return;
+            }
+            if (pwForm.newPassword !== pwForm.confirmPassword) {
+              pushToast('New passwords do not match', 'error');
+              return;
+            }
+            setPwSaving(true);
+            try {
+              await api.post('/api/v1/auth/change-password', {
+                currentPassword: pwForm.currentPassword,
+                newPassword: pwForm.newPassword,
+              });
+              pushToast('Password changed successfully', 'success');
+              setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+              setPwOpen(false);
+            } catch (err) {
+              pushToast(err instanceof Error ? err.message : 'Unable to change password', 'error');
+            } finally {
+              setPwSaving(false);
+            }
+          }}
+        >
+          <div className="k-field">
+            <label className="k-label">Current Password</label>
+            <input
+              className="k-input"
+              type="password"
+              required
+              value={pwForm.currentPassword}
+              onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
+            />
+          </div>
+          <div className="k-field">
+            <label className="k-label">New Password (min 6 chars)</label>
+            <input
+              className="k-input"
+              type="password"
+              required
+              minLength={6}
+              value={pwForm.newPassword}
+              onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
+            />
+          </div>
+          <div className="k-field">
+            <label className="k-label">Confirm New Password</label>
+            <input
+              className="k-input"
+              type="password"
+              required
+              minLength={6}
+              value={pwForm.confirmPassword}
+              onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })}
+            />
+          </div>
+          <div className="k-row" style={{ justifyContent: 'flex-end' }}>
+            <button type="button" className="k-btn" onClick={() => setPwOpen(false)}>Cancel</button>
+            <button type="submit" className="k-btn k-btn-primary" disabled={pwSaving}>
+              {pwSaving ? 'Updating...' : 'Update Password'}
+            </button>
+          </div>
         </form>
       </Modal>
     </div>

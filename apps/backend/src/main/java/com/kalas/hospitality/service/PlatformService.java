@@ -27,6 +27,7 @@ public class PlatformService {
     private final BranchRepository branchRepo;
     private final HotelSettingsRepository hotelRepo;
     private final PasswordEncoder passwordEncoder;
+    private final RefreshSessionRepository sessionRepo;
     private final AuditService auditService;
 
     public PlatformService(
@@ -43,6 +44,7 @@ public class PlatformService {
             BranchRepository branchRepo,
             HotelSettingsRepository hotelRepo,
             PasswordEncoder passwordEncoder,
+            RefreshSessionRepository sessionRepo,
             AuditService auditService) {
         this.tenantRepo = tenantRepo;
         this.planRepo = planRepo;
@@ -57,6 +59,7 @@ public class PlatformService {
         this.branchRepo = branchRepo;
         this.hotelRepo = hotelRepo;
         this.passwordEncoder = passwordEncoder;
+        this.sessionRepo = sessionRepo;
         this.auditService = auditService;
     }
 
@@ -341,6 +344,15 @@ public class PlatformService {
         }).toList();
     }
 
+    public record CreatePlatformUserRequest(
+            String fullName,
+            String email,
+            String phone,
+            String role,
+            String password,
+            boolean mfaEnabled
+    ) {}
+
     public List<Map<String, Object>> listPlatformUsers() {
         return userRepo.findAll().stream()
                 .filter(UserAccount::isPlatformUser)
@@ -356,6 +368,95 @@ public class PlatformService {
                     m.put("status", u.getStatus());
                     return m;
                 }).toList();
+    }
+
+    public Map<String, Object> createPlatformUser(TenantPrincipal actor, CreatePlatformUserRequest req) {
+        List<String> allowedRoles = List.of(
+                PermissionCatalog.PLATFORM_OWNER,
+                PermissionCatalog.PLATFORM_OPERATIONS,
+                PermissionCatalog.PLATFORM_SUPPORT,
+                PermissionCatalog.PLATFORM_FINANCE
+        );
+        if (req == null || req.role() == null || !allowedRoles.contains(req.role())) {
+            throw ApiException.badRequest("INVALID_ROLE", "Unsupported platform role.");
+        }
+        String email = req.email() != null ? req.email().trim().toLowerCase(Locale.ROOT) : "";
+        if (email.isBlank() || req.fullName() == null || req.fullName().isBlank()) {
+            throw ApiException.badRequest("INVALID_USER_INPUT", "Full name and email are required.");
+        }
+        if (userRepo.findByEmailNormalized(email).isPresent()) {
+            throw ApiException.conflict("EMAIL_EXISTS", "A user with this email already exists.");
+        }
+        String rawPass = (req.password() == null || req.password().isBlank()) ? "Password123!" : req.password().trim();
+        if (rawPass.length() < 6) {
+            throw ApiException.badRequest("INVALID_PASSWORD", "Password must be at least 6 characters.");
+        }
+
+        UserAccount user = new UserAccount();
+        user.setId(UUID.randomUUID().toString());
+        user.setEmailNormalized(email);
+        user.setFullName(req.fullName().trim());
+        user.setPhone(req.phone());
+        user.setPasswordHash(passwordEncoder.encode(rawPass));
+        user.setPlatformUser(true);
+        user.setMfaEnabled(req.mfaEnabled());
+        user.setStatus("ACTIVE");
+        user = userRepo.save(user);
+
+        Membership m = new Membership();
+        m.setId(UUID.randomUUID().toString());
+        m.setUserId(user.getId());
+        m.setTenantId(null);
+        m.setBranchIds(List.of());
+        m.setRole(req.role());
+        m.setPermissions(PermissionCatalog.defaultPermissionsForRole(req.role()));
+        m.setMaxDiscountPercent(PermissionCatalog.PLATFORM_OWNER.equals(req.role()) ? 100 : 0);
+        m.setStatus("ACTIVE");
+        membershipRepo.save(m);
+
+        auditService.record(actor, null, null, "PLATFORM_USER_CREATED", "UserAccount", user.getId(),
+                "Created platform user " + req.role(), null, email);
+
+        Map<String, Object> dto = new LinkedHashMap<>();
+        dto.put("id", user.getId());
+        dto.put("email", user.getEmailNormalized());
+        dto.put("fullName", user.getFullName());
+        dto.put("role", m.getRole());
+        dto.put("mfaEnabled", user.isMfaEnabled());
+        dto.put("status", user.getStatus());
+        return dto;
+    }
+
+    public Map<String, Object> resetTenantOwnerPassword(TenantPrincipal actor, String tenantId, String newPassword) {
+        if (newPassword == null || newPassword.trim().length() < 6) {
+            throw ApiException.badRequest("INVALID_PASSWORD", "New password must be at least 6 characters.");
+        }
+        Tenant tenant = tenantRepo.findById(tenantId)
+                .orElseThrow(() -> ApiException.notFound("TENANT_NOT_FOUND", "Tenant not found."));
+        Optional<UserAccount> ownerOpt = tenant.getOwnerEmail() != null
+                ? userRepo.findByEmailNormalized(tenant.getOwnerEmail().trim().toLowerCase(Locale.ROOT))
+                : Optional.empty();
+        if (ownerOpt.isEmpty()) {
+            ownerOpt = membershipRepo.findByTenantId(tenantId).stream()
+                    .filter(mem -> PermissionCatalog.HOTEL_ADMIN.equals(mem.getRole()))
+                    .findFirst()
+                    .flatMap(mem -> userRepo.findById(mem.getUserId()));
+        }
+        UserAccount owner = ownerOpt
+                .orElseThrow(() -> ApiException.notFound("OWNER_NOT_FOUND", "Tenant owner account not found."));
+
+        owner.setPasswordHash(passwordEncoder.encode(newPassword.trim()));
+        owner.setUpdatedAt(Instant.now());
+        userRepo.save(owner);
+
+        sessionRepo.findByUserId(owner.getId()).forEach(s -> {
+            s.setRevoked(true);
+            sessionRepo.save(s);
+        });
+
+        auditService.record(actor, tenantId, null, "TENANT_OWNER_PASSWORD_RESET", "UserAccount", owner.getId(),
+                "Super Admin reset tenant owner password", null, owner.getEmailNormalized());
+        return Map.of("reset", true, "ownerEmail", owner.getEmailNormalized());
     }
 
     public List<FeatureFlag> listFeatureFlags() {

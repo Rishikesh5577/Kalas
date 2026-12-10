@@ -117,6 +117,22 @@ public class PlatformController {
         return ApiResponse.ok(platformService.listPlatformUsers());
     }
 
+    @PostMapping("/users")
+    public ApiResponse<Map<String, Object>> createPlatformUser(@RequestBody PlatformService.CreatePlatformUserRequest req) {
+        TenantPrincipal actor = guard.requirePlatformPermission("platform.settings.manage");
+        return ApiResponse.ok(platformService.createPlatformUser(actor, req));
+    }
+
+    public record ResetPasswordBody(String newPassword) {}
+
+    @PostMapping("/tenants/{tenantId}/reset-owner-password")
+    public ApiResponse<Map<String, Object>> resetOwnerPassword(
+            @PathVariable String tenantId,
+            @RequestBody ResetPasswordBody body) {
+        TenantPrincipal actor = guard.requirePlatformPermission("platform.settings.manage");
+        return ApiResponse.ok(platformService.resetTenantOwnerPassword(actor, tenantId, body != null ? body.newPassword() : null));
+    }
+
     @GetMapping("/feature-flags")
     public ApiResponse<List<FeatureFlag>> featureFlags() {
         guard.requirePlatformPermission("platform.dashboard.read");

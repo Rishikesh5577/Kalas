@@ -75,4 +75,9 @@ public class AuthController {
     public ApiResponse<List<Map<String, Object>>> memberships() {
         return ApiResponse.ok(authService.memberships(guard.currentPrincipal()));
     }
+
+    @PostMapping("/auth/change-password")
+    public ApiResponse<Map<String, Object>> changePassword(@RequestBody AuthService.ChangePasswordRequest request) {
+        return ApiResponse.ok(authService.changePassword(guard.currentPrincipal(), request));
+    }
 }
