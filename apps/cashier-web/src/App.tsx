@@ -142,7 +142,9 @@ export default function App() {
       setPayments(pays);
       setShifts(shs);
       setSyncStatus(sync);
-      api.get<StaffMemberDto[]>(`/api/v1/staff?branchId=${activeBranchId}`).then(setStaffList).catch(() => {});
+      if (user.permissions.includes('staff.read_branch') || user.permissions.includes('tables.assign')) {
+        api.get<StaffMemberDto[]>(`/api/v1/staff?branchId=${activeBranchId}`).then(setStaffList).catch(() => {});
+      }
     } catch {
       // keep cached state if offline
     }
@@ -151,6 +153,12 @@ export default function App() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    setSelectedTableId('');
+    setEditingOrder(null);
+    setCart([]);
+  }, [activeBranchId]);
 
   const { connected } = useRealtimeBranch({
     accessToken,
@@ -268,8 +276,46 @@ export default function App() {
   const loadOrderIntoBilling = (ord: OrderDto, table?: DiningTableDto) => {
     setOrderType(ord.orderType);
     setSelectedTableId(table?.id ?? ord.tableId ?? '');
-    setEditingOrder(ord);
-    setCart([]);
+    const isEditableHold = ord.status === 'HOLD' || ord.status === 'DRAFT';
+    if (isEditableHold) {
+      const hydrated: PosCartLine[] = ord.items.map((snap, idx) => {
+        const matchedMenu = menuItems.find((m) => m.id === snap.menuItemId);
+        const matchedVariant = matchedMenu?.variants?.find((v) => v.name === snap.variantName);
+        const unit = snap.unitPriceMinor + snap.modifierTotalMinor;
+        const fallbackItem: MenuItemDto = matchedMenu ?? {
+          id: snap.menuItemId,
+          tenantId: ord.tenantId,
+          categoryId: '',
+          name: snap.nameSnapshot,
+          description: '',
+          basePriceMinor: snap.unitPriceMinor,
+          currency: ord.totals.currency || 'INR',
+          taxRateBps: 500,
+          station: snap.station,
+          vegetarian: true,
+          available: true,
+          prepTimeMinutes: 15,
+          variants: [],
+          modifiers: [],
+        };
+        return {
+          id: `hold-${snap.lineId || idx}`,
+          menuItem: fallbackItem,
+          variantId: matchedVariant?.id,
+          variantName: snap.variantName,
+          modifierIds: (snap.modifiers ?? []).map((m) => m.id),
+          addonNames: (snap.modifiers ?? []).map((m) => m.name),
+          quantity: snap.quantity,
+          unitPriceMinor: unit,
+          notes: snap.notes ?? '',
+        };
+      });
+      setEditingOrder({ ...ord, items: [] });
+      setCart(hydrated);
+    } else {
+      setEditingOrder(ord);
+      setCart([]);
+    }
     setMeta({
       ...defaultOrderMeta(),
       customerName: ord.customerName ?? '',
@@ -470,19 +516,31 @@ export default function App() {
     e.preventDefault();
     const q = billSearch.trim().toLowerCase();
     if (!q) return;
-    const found = invoices.find(
-      (i) => i.invoiceNumber.toLowerCase().includes(q) || i.orderNumber.toLowerCase().includes(q)
+    const foundInv = invoices.find(
+      (i) =>
+        i.invoiceNumber.toLowerCase().includes(q) ||
+        i.orderNumber.toLowerCase().includes(q) ||
+        (i.tableNumber ?? '').toLowerCase() === q
     );
-    if (!found) {
-      pushToast(`Bill matching "${billSearch}" not found`, 'error');
+    if (foundInv) {
+      setSelectedInvoice(foundInv);
+      if (foundInv.status !== 'PAID') {
+        setView('part-payment');
+      } else {
+        setPrintTarget({ kind: 'INVOICE', invoice: foundInv });
+      }
       return;
     }
-    setSelectedInvoice(found);
-    if (found.status !== 'PAID') {
-      setView('part-payment');
-    } else {
-      setPrintTarget({ kind: 'INVOICE', invoice: found });
+    const foundOrd = orders.find(
+      (o) =>
+        o.orderNumber.toLowerCase().includes(q) ||
+        (o.tableNumber ?? '').toLowerCase() === q
+    );
+    if (foundOrd) {
+      loadOrderIntoBilling(foundOrd);
+      return;
     }
+    pushToast(`No bill or active order matching "${billSearch}"`, 'error');
   };
 
   const holdOrders = orders.filter((o) => o.status === 'HOLD' || o.status === 'DRAFT');
@@ -620,6 +678,14 @@ export default function App() {
           onRefresh={loadData}
           onSelectBlankTable={(t) => {
             resetOrderDraft('DINE_IN', t.id);
+            if (t.status === 'RESERVED') {
+              setMeta((prev) => ({
+                ...prev,
+                customerName: t.reservationName ?? '',
+                customerPhone: t.reservationPhone ?? '',
+                paxCount: t.guestCount ?? t.capacity ?? 2,
+              }));
+            }
             setView('billing');
           }}
           onSelectActiveOrder={(ord, tbl) => loadOrderIntoBilling(ord, tbl)}
@@ -770,6 +836,19 @@ export default function App() {
                               onClick={() => setPrintTarget({ kind: 'KOT', order: o })}
                             >
                               KOT Print
+                            </button>
+                          )}
+                          {(o.status === 'HOLD' || o.status === 'DRAFT') && (
+                            <button
+                              type="button"
+                              className="pp-btn-outline"
+                              onClick={async () => {
+                                await api.delete(`/api/v1/orders/${o.id}/hold`);
+                                pushToast(`Discarded Hold order ${o.orderNumber}`, 'info');
+                                await loadData();
+                              }}
+                            >
+                              Discard
                             </button>
                           )}
                         </div>

@@ -37,6 +37,7 @@ export function TableViewScreen({
   const [moveSourceOrderId, setMoveSourceOrderId] = useState<string | null>(null);
   const [addTableOpen, setAddTableOpen] = useState(false);
   const [reserveOpen, setReserveOpen] = useState(false);
+  const [reservedActionTable, setReservedActionTable] = useState<DiningTableDto | null>(null);
   const [contactlessOpen, setContactlessOpen] = useState(false);
 
   const [newTableForm, setNewTableForm] = useState({
@@ -118,6 +119,10 @@ export function TableViewScreen({
 
     if (t.status === 'PAID') {
       await onClearTable(t.id);
+      return;
+    }
+    if (t.status === 'RESERVED' && !state.order) {
+      setReservedActionTable(t);
       return;
     }
     if (state.order) {
@@ -340,6 +345,51 @@ export function TableViewScreen({
           </div>
           <button type="submit" className="pp-btn-red">Confirm Reservation</button>
         </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(reservedActionTable)}
+        title={`Reserved Table ${reservedActionTable?.tableNumber ?? ''}`}
+        onClose={() => setReservedActionTable(null)}
+      >
+        {reservedActionTable && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ fontSize: 13.5, lineHeight: 1.6 }}>
+              <div><strong>Guest:</strong> {reservedActionTable.reservationName || 'Reserved Guest'}</div>
+              {reservedActionTable.reservationPhone && (
+                <div><strong>Phone:</strong> {reservedActionTable.reservationPhone}</div>
+              )}
+              {reservedActionTable.reservationTime && (
+                <div><strong>Time:</strong> {reservedActionTable.reservationTime}</div>
+              )}
+              <div><strong>Seats / Pax:</strong> {reservedActionTable.guestCount ?? reservedActionTable.capacity}</div>
+            </div>
+            <div className="k-between" style={{ paddingTop: 10, borderTop: '1px solid #e5e7eb' }}>
+              <button
+                type="button"
+                className="pp-btn-outline"
+                onClick={async () => {
+                  const tid = reservedActionTable.id;
+                  setReservedActionTable(null);
+                  await onClearTable(tid);
+                }}
+              >
+                Cancel Reservation
+              </button>
+              <button
+                type="button"
+                className="pp-btn-red"
+                onClick={() => {
+                  const tbl = reservedActionTable;
+                  setReservedActionTable(null);
+                  onSelectBlankTable(tbl);
+                }}
+              >
+                Seat Guest &amp; Take Order
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       <Modal open={contactlessOpen} title="Contactless QR Ordering" onClose={() => setContactlessOpen(false)}>

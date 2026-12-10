@@ -65,7 +65,7 @@ public class BusinessController {
 
     @GetMapping("/staff")
     public ApiResponse<List<Map<String, Object>>> listStaff(@RequestParam(required = false) String branchId) {
-        TenantPrincipal actor = guard.requireTenantPermission("staff.read_branch");
+        TenantPrincipal actor = guard.requireAnyTenantPermission("staff.read_branch", "tables.assign");
         return ApiResponse.ok(businessService.listStaff(actor.tenantId(), branchId));
     }
 

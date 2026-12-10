@@ -98,7 +98,16 @@ export default function App() {
   const [branchModal, setBranchModal] = useState(false);
   const [newBranch, setNewBranch] = useState({ code: '', name: '', address: '', phone: '', taxRateBps: 500, serviceChargeBps: 500 });
   const [staffModal, setStaffModal] = useState(false);
-  const [newStaff, setNewStaff] = useState({ fullName: '', email: '', phone: '', role: 'WAITER', maxDiscountPercent: 5, maxRefundMinor: 0 });
+  const [newStaff, setNewStaff] = useState<{
+    fullName: string;
+    email: string;
+    phone: string;
+    role: string;
+    password: string;
+    branchIds: string[];
+    maxDiscountPercent: number;
+    maxRefundMinor: number;
+  }>({ fullName: '', email: '', phone: '', role: 'CASHIER', password: '', branchIds: [], maxDiscountPercent: 10, maxRefundMinor: 0 });
   const [newSectionName, setNewSectionName] = useState('');
   const [newTable, setNewTable] = useState({ sectionId: '', tableNumber: '', capacity: 4 });
   const [newIngredient, setNewIngredient] = useState({ name: '', unit: 'kg', currentQuantity: 10, reorderThreshold: 3, unitCostMinor: 15000 });
@@ -331,16 +340,41 @@ export default function App() {
           <PageHeader
             title="Employees & Roles"
             subtitle="Invite team members, assign branch scopes, set discount/refund limits, or deactivate access."
-            actions={<button type="button" className="k-btn k-btn-primary" onClick={() => setStaffModal(true)}>+ Invite Employee</button>}
+            actions={
+              <button
+                type="button"
+                className="k-btn k-btn-primary"
+                onClick={() => {
+                  setNewStaff({
+                    fullName: '',
+                    email: '',
+                    phone: '',
+                    role: 'CASHIER',
+                    password: '',
+                    branchIds: activeBranchId ? [activeBranchId] : [],
+                    maxDiscountPercent: 10,
+                    maxRefundMinor: 0,
+                  });
+                  setStaffModal(true);
+                }}
+              >
+                + Invite Employee
+              </button>
+            }
           />
           <div className="k-table-wrap">
             <table className="k-table">
-              <thead><tr><th>Name</th><th>Role</th><th>Max Discount</th><th>On Duty</th><th>Status</th><th>Action</th></tr></thead>
+              <thead><tr><th>Name</th><th>Role</th><th>Branches</th><th>Max Discount</th><th>On Duty</th><th>Status</th><th>Action</th></tr></thead>
               <tbody>
                 {staff.map((s) => (
                   <tr key={s.id}>
-                    <td><strong>{s.fullName}</strong><div className="k-muted">{s.email}</div></td>
+                    <td><strong>{s.fullName}</strong><div className="k-muted">{s.email}{s.phone ? ` · ${s.phone}` : ''}</div></td>
                     <td><span className="k-badge k-badge-info">{s.role}</span></td>
+                    <td>
+                      {s.branchIds && s.branchIds.length > 0
+                        ? s.branchIds.map((bid) => branches.find((b) => b.id === bid)?.code ?? bid).join(', ')
+                        : 'All'}
+                    </td>
                     <td>{s.maxDiscountPercent}%</td>
                     <td>{s.onDuty ? 'Yes' : 'No'}</td>
                     <td><StatusBadge status={s.status} /></td>
@@ -732,27 +766,69 @@ export default function App() {
         </form>
       </Modal>
 
-      <Modal open={staffModal} title="Invite Employee" onClose={() => setStaffModal(false)}>
+      <Modal open={staffModal} title="Create Hotel Employee / Cashier / Manager" onClose={() => setStaffModal(false)}>
         <form onSubmit={async (e) => {
           e.preventDefault();
-          await api.post('/api/v1/staff/invitations', { ...newStaff, branchIds: [activeBranchId] });
-          pushToast('Employee invited (default Password123!)', 'success');
+          const targetBranches = newStaff.branchIds.length > 0
+            ? newStaff.branchIds
+            : (activeBranchId ? [activeBranchId] : []);
+          await api.post('/api/v1/staff/invitations', {
+            ...newStaff,
+            branchIds: targetBranches,
+          });
+          pushToast(
+            newStaff.password.trim()
+              ? `${newStaff.role} created with your custom password`
+              : `${newStaff.role} created (default password: Password123!)`,
+            'success'
+          );
           setStaffModal(false);
           await loadData();
         }}>
-          <div className="k-field"><label className="k-label">Full Name</label><input className="k-input" required value={newStaff.fullName} onChange={(e) => setNewStaff({ ...newStaff, fullName: e.target.value })} /></div>
-          <div className="k-field"><label className="k-label">Email</label><input className="k-input" type="email" required value={newStaff.email} onChange={(e) => setNewStaff({ ...newStaff, email: e.target.value })} /></div>
-          <div className="k-field">
-            <label className="k-label">Role</label>
-            <select className="k-select" value={newStaff.role} onChange={(e) => setNewStaff({ ...newStaff, role: e.target.value })}>
-              <option value="HOTEL_MANAGER">HOTEL_MANAGER</option>
-              <option value="CASHIER">CASHIER</option>
-              <option value="WAITER">WAITER</option>
-              <option value="KITCHEN_STAFF">KITCHEN_STAFF</option>
-            </select>
+          <div className="k-grid k-grid-2">
+            <div className="k-field"><label className="k-label">Full Name</label><input className="k-input" required value={newStaff.fullName} onChange={(e) => setNewStaff({ ...newStaff, fullName: e.target.value })} /></div>
+            <div className="k-field"><label className="k-label">Phone</label><input className="k-input" placeholder="+91..." value={newStaff.phone} onChange={(e) => setNewStaff({ ...newStaff, phone: e.target.value })} /></div>
           </div>
-          <div className="k-field"><label className="k-label">Max Discount %</label><input className="k-input" type="number" value={newStaff.maxDiscountPercent} onChange={(e) => setNewStaff({ ...newStaff, maxDiscountPercent: Number(e.target.value) })} /></div>
-          <button type="submit" className="k-btn k-btn-primary">Send Invitation</button>
+          <div className="k-grid k-grid-2">
+            <div className="k-field"><label className="k-label">Login Email</label><input className="k-input" type="email" required value={newStaff.email} onChange={(e) => setNewStaff({ ...newStaff, email: e.target.value })} /></div>
+            <div className="k-field"><label className="k-label">Password (min 6 chars)</label><input className="k-input" type="password" minLength={6} placeholder="Blank = Password123!" value={newStaff.password} onChange={(e) => setNewStaff({ ...newStaff, password: e.target.value })} /></div>
+          </div>
+          <div className="k-grid k-grid-2">
+            <div className="k-field">
+              <label className="k-label">Role</label>
+              <select className="k-select" value={newStaff.role} onChange={(e) => setNewStaff({ ...newStaff, role: e.target.value })}>
+                <option value="CASHIER">CASHIER (POS Terminal)</option>
+                <option value="HOTEL_MANAGER">HOTEL_MANAGER (Operations)</option>
+                <option value="WAITER">WAITER (Table Ordering)</option>
+                <option value="KITCHEN_STAFF">KITCHEN_STAFF (KDS)</option>
+              </select>
+            </div>
+            <div className="k-field"><label className="k-label">Max Discount %</label><input className="k-input" type="number" min={0} max={100} value={newStaff.maxDiscountPercent} onChange={(e) => setNewStaff({ ...newStaff, maxDiscountPercent: Number(e.target.value) })} /></div>
+          </div>
+          <div className="k-field">
+            <label className="k-label">Allowed Branches (Scoped strictly to {settings?.businessName ?? 'this hotel'})</label>
+            <div className="k-row" style={{ gap: 12 }}>
+              {branches.map((b) => {
+                const checked = newStaff.branchIds.includes(b.id);
+                return (
+                  <label key={b.id} className="k-row" style={{ fontSize: 13, cursor: 'pointer', gap: 6 }}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        const next = e.target.checked
+                          ? [...newStaff.branchIds, b.id]
+                          : newStaff.branchIds.filter((id) => id !== b.id);
+                        setNewStaff({ ...newStaff, branchIds: next });
+                      }}
+                    />
+                    {b.name} ({b.code})
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+          <button type="submit" className="k-btn k-btn-primary">Create Employee Account</button>
         </form>
       </Modal>
     </AppShell>

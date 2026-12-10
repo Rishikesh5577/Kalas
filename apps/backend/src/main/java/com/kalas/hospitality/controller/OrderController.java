@@ -56,6 +56,12 @@ public class OrderController {
         return ApiResponse.ok(orderService.updateOrderDetails(actor, orderId, req));
     }
 
+    @DeleteMapping("/orders/{orderId}/hold")
+    public ApiResponse<Order> discardHold(@PathVariable String orderId) {
+        TenantPrincipal actor = guard.requireTenantPermission("orders.create");
+        return ApiResponse.ok(orderService.discardHoldOrder(actor, orderId));
+    }
+
     @PostMapping("/orders/{orderId}/confirm")
     public ApiResponse<Order> confirmDraft(@PathVariable String orderId) {
         TenantPrincipal actor = guard.requireTenantPermission("orders.create");

@@ -225,30 +225,42 @@ public class BusinessService {
             String email,
             String phone,
             String role,
+            String password,
             List<String> branchIds,
             int maxDiscountPercent,
             long maxRefundMinor) {}
 
     public Map<String, Object> inviteStaff(TenantPrincipal actor, InviteStaffRequest req) {
         String email = req.email().trim().toLowerCase();
+        String rawPassword = (req.password() != null && !req.password().isBlank())
+                ? req.password().trim()
+                : "Password123!";
+        if (rawPassword.length() < 6) {
+            throw ApiException.badRequest("WEAK_PASSWORD", "Password must be at least 6 characters.");
+        }
         UserAccount user = userRepo.findByEmailNormalized(email).orElse(null);
         if (user == null) {
             user = new UserAccount();
             user.setEmailNormalized(email);
             user.setFullName(req.fullName());
             user.setPhone(req.phone());
-            user.setPasswordHash(passwordEncoder.encode("Password123!"));
+            user.setPasswordHash(passwordEncoder.encode(rawPassword));
             user = userRepo.save(user);
         }
         if (membershipRepo.findByUserIdAndTenantId(user.getId(), actor.tenantId()).isPresent()) {
             throw ApiException.conflict("STAFF_EXISTS", "User already has membership in this tenant.");
         }
+        List<String> requestedBranches = req.branchIds() != null ? req.branchIds() : List.of();
+        for (String bid : requestedBranches) {
+            branchRepo.findByIdAndTenantId(bid, actor.tenantId())
+                    .orElseThrow(() -> ApiException.forbidden("BRANCH_MISMATCH", "Branch does not belong to this hotel."));
+        }
         Membership m = new Membership();
         m.setUserId(user.getId());
         m.setTenantId(actor.tenantId());
-        m.setBranchIds(req.branchIds() != null ? req.branchIds() : List.of());
-        if (req.branchIds() != null && !req.branchIds().isEmpty()) {
-            m.setDefaultBranchId(req.branchIds().getFirst());
+        m.setBranchIds(requestedBranches);
+        if (!requestedBranches.isEmpty()) {
+            m.setDefaultBranchId(requestedBranches.getFirst());
         }
         m.setRole(req.role());
         m.setPermissions(PermissionCatalog.defaultPermissionsForRole(req.role()));
@@ -258,7 +270,7 @@ public class BusinessService {
 
         auditService.record(actor, actor.tenantId(), m.getDefaultBranchId(), "STAFF_INVITED", "Membership", m.getId(),
                 "Role " + req.role(), null, email);
-        return Map.of("id", m.getId(), "userId", user.getId(), "email", email, "fullName", user.getFullName(), "role", m.getRole(), "status", m.getStatus());
+        return Map.of("id", m.getId(), "userId", user.getId(), "email", email, "fullName", user.getFullName(), "role", m.getRole(), "status", m.getStatus(), "branchIds", m.getBranchIds());
     }
 
     public void updateStaffMembership(TenantPrincipal actor, String membershipId, String status, Boolean onDuty, Integer maxDiscountPercent) {

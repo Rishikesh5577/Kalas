@@ -343,7 +343,8 @@ public class DataSeeder implements CommandLineRunner {
         tableRepo.save(t4);
         DiningTable t5 = createTable("tbl-5", saffron.getId(), bInd.getId(), secPatio, "P2", 4, "AVAILABLE", waiter1);
         createTable("tbl-hall1", saffron.getId(), bInd.getId(), secHall, "Hall 1", 12, "AVAILABLE", null);
-        createTable("tbl-6", saffron.getId(), bKor.getId(), secMain, "K1", 4, "AVAILABLE", null);
+        FloorSection secKor = createSection("sec-kor", saffron.getId(), bKor.getId(), "Ground Floor", null, null);
+        createTable("tbl-6", saffron.getId(), bKor.getId(), secKor, "K1", 4, "AVAILABLE", null);
 
         // 8. Menu Categories & Items (Saffron Heritage)
         MenuCategory catStarters = createCategory("cat-starters", saffron.getId(), "Tandoor & Starters", 1);

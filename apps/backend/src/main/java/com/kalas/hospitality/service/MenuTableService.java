@@ -15,6 +15,8 @@ public class MenuTableService {
     private final MenuItemRepository menuItemRepo;
     private final FloorSectionRepository sectionRepo;
     private final DiningTableRepository tableRepo;
+    private final BranchRepository branchRepo;
+    private final OutboxService outboxService;
     private final AuditService auditService;
 
     public MenuTableService(
@@ -22,11 +24,15 @@ public class MenuTableService {
             MenuItemRepository menuItemRepo,
             FloorSectionRepository sectionRepo,
             DiningTableRepository tableRepo,
+            BranchRepository branchRepo,
+            OutboxService outboxService,
             AuditService auditService) {
         this.categoryRepo = categoryRepo;
         this.menuItemRepo = menuItemRepo;
         this.sectionRepo = sectionRepo;
         this.tableRepo = tableRepo;
+        this.branchRepo = branchRepo;
+        this.outboxService = outboxService;
         this.auditService = auditService;
     }
 
@@ -37,7 +43,9 @@ public class MenuTableService {
     public MenuCategory saveCategory(TenantPrincipal actor, MenuCategory category) {
         category.setTenantId(actor.tenantId());
         if (category.getId() == null) category.setId(UUID.randomUUID().toString());
-        return categoryRepo.save(category);
+        MenuCategory saved = categoryRepo.save(category);
+        broadcastTenantUpdate(actor.tenantId(), category.getBranchId(), "MENU_CATEGORY", saved.getId(), "MenuUpdated");
+        return saved;
     }
 
     public List<Map<String, Object>> listMenuItems(String tenantId) {
@@ -80,6 +88,7 @@ public class MenuTableService {
         item.setUpdatedAt(Instant.now());
         MenuItem saved = menuItemRepo.save(item);
         auditService.record(actor, actor.tenantId(), item.getBranchId(), "MENU_ITEM_CREATED", "MenuItem", saved.getId(), "Created item", null, saved.getName());
+        broadcastTenantUpdate(actor.tenantId(), item.getBranchId(), "MENU_ITEM", saved.getId(), "MenuUpdated");
         return saved;
     }
 
@@ -134,6 +143,7 @@ public class MenuTableService {
         MenuItem saved = menuItemRepo.save(item);
         auditService.record(actor, actor.tenantId(), item.getBranchId(), "MENU_ITEM_UPDATED", "MenuItem", itemId,
                 "Updated menu item / pricing", oldName + ":" + oldPrice, saved.getName() + ":" + saved.getBasePriceMinor());
+        broadcastTenantUpdate(actor.tenantId(), item.getBranchId(), "MENU_ITEM", saved.getId(), "MenuUpdated");
         return saved;
     }
 
@@ -165,7 +175,9 @@ public class MenuTableService {
                 .orElseThrow(() -> ApiException.notFound("MENU_ITEM_NOT_FOUND", "Menu item not found."));
         item.setAvailable(available);
         item.touch();
-        return menuItemRepo.save(item);
+        MenuItem saved = menuItemRepo.save(item);
+        broadcastTenantUpdate(actor.tenantId(), item.getBranchId(), "MENU_ITEM", saved.getId(), "MenuUpdated");
+        return saved;
     }
 
     public List<FloorSection> listSections(String tenantId, String branchId) {
@@ -176,7 +188,9 @@ public class MenuTableService {
         req.setId(UUID.randomUUID().toString());
         req.setTenantId(actor.tenantId());
         req.setBranchId(branchId);
-        return sectionRepo.save(req);
+        FloorSection saved = sectionRepo.save(req);
+        broadcastTenantUpdate(actor.tenantId(), branchId, "FLOOR_SECTION", saved.getId(), "TableUpdated");
+        return saved;
     }
 
     public List<DiningTable> listTables(String tenantId, String branchId) {
@@ -191,7 +205,9 @@ public class MenuTableService {
             sectionRepo.findByIdAndTenantId(req.getSectionId(), actor.tenantId())
                     .ifPresent(s -> req.setSectionName(s.getName()));
         }
-        return tableRepo.save(req);
+        DiningTable saved = tableRepo.save(req);
+        broadcastTenantUpdate(actor.tenantId(), branchId, "TABLE", saved.getId(), "TableUpdated");
+        return saved;
     }
 
     public DiningTable assignTable(
@@ -232,6 +248,17 @@ public class MenuTableService {
         DiningTable saved = tableRepo.save(table);
         auditService.record(actor, actor.tenantId(), table.getBranchId(), "TABLE_ASSIGNED", "DiningTable", tableId,
                 "Table update/assignment", oldWaiter, waiterName != null ? waiterName : status);
+        broadcastTenantUpdate(actor.tenantId(), table.getBranchId(), "TABLE", tableId, "TableUpdated");
         return saved;
+    }
+
+    private void broadcastTenantUpdate(String tenantId, String branchId, String aggregateType, String aggregateId, String eventType) {
+        if (branchId != null && !branchId.isBlank()) {
+            outboxService.recordAndBroadcast(tenantId, branchId, aggregateType, aggregateId, 1, eventType, "orders", Map.of("id", aggregateId));
+            return;
+        }
+        for (Branch b : branchRepo.findByTenantId(tenantId)) {
+            outboxService.recordAndBroadcast(tenantId, b.getId(), aggregateType, aggregateId, 1, eventType, "orders", Map.of("id", aggregateId));
+        }
     }
 }

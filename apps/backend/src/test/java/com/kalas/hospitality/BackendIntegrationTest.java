@@ -249,6 +249,133 @@ class BackendIntegrationTest {
                                     """.formatted(pizzaInvId, part1, part2)))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.data.length()").value(2));
+
+            // Verify Hotel Admin creates Floor, Table, MenuItem + Custom-Password Cashier & Manager isolated to same hotel
+            MvcResult secRes = mockMvc.perform(post("/api/v1/tables/sections?branchId=" + t2.getBranchId())
+                            .header("Authorization", "Bearer " + ownerToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"name": "Rooftop Deck"}
+                                    """))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String rooftopId = objectMapper.readTree(secRes.getResponse().getContentAsString()).path("data").path("id").asText();
+
+            MvcResult rtTblRes = mockMvc.perform(post("/api/v1/tables?branchId=" + t2.getBranchId())
+                            .header("Authorization", "Bearer " + ownerToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"sectionId": "%s", "tableNumber": "R1", "capacity": 4}
+                                    """.formatted(rooftopId)))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String rtTableId = objectMapper.readTree(rtTblRes.getResponse().getContentAsString()).path("data").path("id").asText();
+
+            MvcResult customItemRes = mockMvc.perform(post("/api/v1/menu/items")
+                            .header("Authorization", "Bearer " + ownerToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"categoryId": "%s", "name": "Admin Special Thali", "shortCode": "AST", "basePriceMinor": 25000, "dietaryType": "VEG", "available": true, "taxRateBps": 500}
+                                    """.formatted(pizza.getCategoryId())))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String customItemId = objectMapper.readTree(customItemRes.getResponse().getContentAsString()).path("data").path("id").asText();
+
+            mockMvc.perform(post("/api/v1/staff/invitations")
+                            .header("Authorization", "Bearer " + ownerToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"fullName": "New Cashier", "email": "newcashier@saffron.io", "phone": "+919000011111", "role": "CASHIER", "password": "CashierSecret#26", "branchIds": ["%s"], "maxDiscountPercent": 10}
+                                    """.formatted(t2.getBranchId())))
+                    .andExpect(status().isOk());
+
+            mockMvc.perform(post("/api/v1/staff/invitations")
+                            .header("Authorization", "Bearer " + ownerToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"fullName": "New Manager", "email": "newmanager@saffron.io", "phone": "+919000022222", "role": "HOTEL_MANAGER", "password": "ManagerSecret#26", "branchIds": ["%s"], "maxDiscountPercent": 20}
+                                    """.formatted(t2.getBranchId())))
+                    .andExpect(status().isOk());
+
+            // Cross-tenant Admin cannot assign Tenant 1 branch
+            mockMvc.perform(post("/api/v1/staff/invitations")
+                            .header("Authorization", "Bearer " + tenant2OwnerToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"fullName": "Intruder", "email": "intruder@coastal.io", "role": "CASHIER", "password": "Secret#123", "branchIds": ["%s"], "maxDiscountPercent": 5}
+                                    """.formatted(t2.getBranchId())))
+                    .andExpect(status().isForbidden());
+
+            // Custom Cashier logs in with Admin-chosen password & sees Admin's newly created Rooftop Deck, R1, and Special Thali
+            MvcResult customCashierLogin = mockMvc.perform(post("/api/v1/auth/login")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"email": "newcashier@saffron.io", "password": "CashierSecret#26", "deviceId": "cashier-web"}
+                                    """))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String customCashierTok = objectMapper.readTree(customCashierLogin.getResponse().getContentAsString()).path("data").path("accessToken").asText();
+
+            mockMvc.perform(get("/api/v1/staff?branchId=" + t2.getBranchId())
+                            .header("Authorization", "Bearer " + customCashierTok))
+                    .andExpect(status().isOk());
+
+            MvcResult cashierTables = mockMvc.perform(get("/api/v1/tables?branchId=" + t2.getBranchId())
+                            .header("Authorization", "Bearer " + customCashierTok))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            assertTrue(cashierTables.getResponse().getContentAsString().contains("Rooftop Deck"));
+
+            MvcResult cashierMenu = mockMvc.perform(get("/api/v1/menu/items")
+                            .header("Authorization", "Bearer " + customCashierTok))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String cashierMenuBody = cashierMenu.getResponse().getContentAsString();
+            assertTrue(cashierMenuBody.contains("Admin Special Thali"));
+            assertFalse(cashierMenuBody.contains("Malabar Prawn Curry"));
+
+            // Hold Order -> Update -> Discard Hold, and Reserve -> Clear Table
+            MvcResult holdRes = mockMvc.perform(post("/api/v1/orders")
+                            .header("Authorization", "Bearer " + customCashierTok)
+                            .header("Idempotency-Key", "hold-" + UUID.randomUUID())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {
+                                      "branchId": "%s",
+                                      "orderType": "DINE_IN",
+                                      "tableId": "%s",
+                                      "saveAsHold": true,
+                                      "bogoApplied": true,
+                                      "items": [{"menuItemId": "%s", "quantity": 2}]
+                                    }
+                                    """.formatted(t2.getBranchId(), rtTableId, customItemId)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.status").value("HOLD"))
+                    .andReturn();
+            String holdOrdId = objectMapper.readTree(holdRes.getResponse().getContentAsString()).path("data").path("id").asText();
+
+            mockMvc.perform(delete("/api/v1/orders/" + holdOrdId + "/hold")
+                            .header("Authorization", "Bearer " + customCashierTok))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.status").value("CANCELLED"));
+
+            mockMvc.perform(post("/api/v1/tables/" + rtTableId + "/assign")
+                            .header("Authorization", "Bearer " + customCashierTok)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"status": "RESERVED", "reservationName": "Patil", "guestCount": 4}
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.status").value("RESERVED"));
+
+            mockMvc.perform(post("/api/v1/tables/" + rtTableId + "/assign")
+                            .header("Authorization", "Bearer " + customCashierTok)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"status": "AVAILABLE"}
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.status").value("AVAILABLE"));
         } finally {
             mongoTemplate.getDb().drop();
         }

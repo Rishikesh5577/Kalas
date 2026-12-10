@@ -73,21 +73,28 @@ export function PartPaymentScreen({
     setRefText('');
   };
 
+  const hasDueLine = tenders.some((t) => t.method === 'DUE');
   const finalize = async (action: 'PRINT' | 'EBILL' | 'NEW_ORDER') => {
     setSubmitting(true);
     try {
-      const list =
-        tenders.length > 0
-          ? tenders
-          : payableRemainingMinor > 0
-            ? [{
-                id: 'full',
-                label: 'Cash',
-                method: 'CASH' as PaymentMethod,
-                amountMinor: payableRemainingMinor,
-                providerReference: 'CASH-FULL',
-              }]
-            : [];
+      let list: SplitTenderLine[] = [...tenders];
+      if (list.length === 0 && payableRemainingMinor > 0) {
+        list = [{
+          id: 'full',
+          label: 'Cash',
+          method: 'CASH',
+          amountMinor: payableRemainingMinor,
+          providerReference: 'CASH-FULL',
+        }];
+      } else if (!hasDueLine && balanceMinor > 0) {
+        list.push({
+          id: 'cash-rem',
+          label: 'Pay via Cash',
+          method: 'CASH',
+          amountMinor: balanceMinor,
+          providerReference: 'CASH-REMAINDER',
+        });
+      }
       await onSubmitSplit(list, action);
     } finally {
       setSubmitting(false);
@@ -213,7 +220,7 @@ export function PartPaymentScreen({
         ))}
 
         <div className="k-between" style={{ padding: '10px 14px', background: '#ffffff', fontSize: 13 }}>
-          <span>Remaining Cash / Balance</span>
+          <span>{hasDueLine ? 'Marked as Due' : 'Pay via Cash (Remainder)'}</span>
           <strong>{formatMoneyMinor(balanceMinor, invoice.currency)}</strong>
         </div>
       </div>

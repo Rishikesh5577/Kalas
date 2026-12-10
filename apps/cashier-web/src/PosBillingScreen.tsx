@@ -155,8 +155,11 @@ export function PosBillingScreen({
 
   const cartEstimateMinor = useMemo(() => {
     if (meta.complimentary) return 0;
-    const existingMinor = editingOrder ? editingOrder.totals.subtotalMinor : 0;
     const draftMinor = cart.reduce((sum, l) => sum + l.unitPriceMinor * l.quantity, 0);
+    if (editingOrder && cart.length === 0 && meta.discountPercent === 0 && !meta.bogoApplied) {
+      return editingOrder.totals.totalMinor;
+    }
+    const existingMinor = editingOrder ? editingOrder.totals.subtotalMinor : 0;
     const gross = existingMinor + draftMinor;
     if (gross === 0) return 0;
     const discountPctMinor = Math.round((gross * Math.max(0, meta.discountPercent)) / 100);
@@ -549,7 +552,8 @@ export function PosBillingScreen({
             </button>
             <button
               type="button"
-              disabled={submitting || (cart.length === 0 && !editingOrder)}
+              disabled={submitting || (cart.length === 0 && !editingOrder) || (Boolean(editingOrder) && !['HOLD', 'DRAFT'].includes(editingOrder!.status))}
+              title={editingOrder && !['HOLD', 'DRAFT'].includes(editingOrder.status) ? 'Running KOT orders cannot be placed on Hold' : 'Save order on Hold'}
               style={{ background: '#ffffff', color: '#1f2937' }}
               onClick={() => void triggerAction('HOLD')}
             >

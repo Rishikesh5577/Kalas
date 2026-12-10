@@ -165,6 +165,11 @@ export class KalasApiClient {
     return res.data;
   }
 
+  public async delete<T>(path: string): Promise<T> {
+    const res = await this.request<T>(path, { method: 'DELETE' });
+    return res.data;
+  }
+
   private async tryRefreshToken(): Promise<boolean> {
     if (this.refreshPromise) return this.refreshPromise;
     this.refreshPromise = (async () => {

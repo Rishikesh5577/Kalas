@@ -109,29 +109,32 @@ public class BillingPaymentService {
             comp.setCurrency("INR");
             order.setTotals(comp);
             order.setDiscountReason("Complimentary");
-        } else if (req.discountPercent() != null && req.discountPercent() > 0) {
-            Membership m = membershipRepo.findById(actor.membershipId()).orElse(null);
-            int maxDiscount = m != null ? m.getMaxDiscountPercent() : 0;
-            if (!PermissionCatalog.HOTEL_ADMIN.equals(actor.role()) && req.discountPercent() > maxDiscount) {
-                ApprovalRequest approval = new ApprovalRequest();
-                approval.setTenantId(actor.tenantId());
-                approval.setBranchId(order.getBranchId());
-                approval.setType("DISCOUNT");
-                approval.setTargetId(order.getId());
-                approval.setTargetLabel("Order " + order.getOrderNumber() + " (" + req.discountPercent() + "% discount)");
-                approval.setRequestedPercent(req.discountPercent());
-                approval.setAmountMinor(order.getTotals().getSubtotalMinor() * req.discountPercent() / 100);
-                approval.setReason(req.discountReason() != null ? req.discountReason() : "Requested POS discount");
-                approval.setRequestedBy(actor.userId());
-                approval.setRequestedByName(actor.fullName());
-                approvalRepo.save(approval);
-                throw ApiException.forbidden("DISCOUNT_APPROVAL_REQUIRED",
-                        "Discount " + req.discountPercent() + "% exceeds your limit (" + maxDiscount + "%). Approval request sent to manager.");
+        } else if ((req.discountPercent() != null && req.discountPercent() > 0) || Boolean.TRUE.equals(req.bogoApplied()) || order.isBogoApplied()) {
+            int pct = req.discountPercent() != null ? Math.max(0, req.discountPercent()) : order.getDiscountPercentApplied();
+            if (req.discountPercent() != null && req.discountPercent() > 0) {
+                Membership m = membershipRepo.findById(actor.membershipId()).orElse(null);
+                int maxDiscount = m != null ? m.getMaxDiscountPercent() : 0;
+                if (!PermissionCatalog.HOTEL_ADMIN.equals(actor.role()) && req.discountPercent() > maxDiscount) {
+                    ApprovalRequest approval = new ApprovalRequest();
+                    approval.setTenantId(actor.tenantId());
+                    approval.setBranchId(order.getBranchId());
+                    approval.setType("DISCOUNT");
+                    approval.setTargetId(order.getId());
+                    approval.setTargetLabel("Order " + order.getOrderNumber() + " (" + req.discountPercent() + "% discount)");
+                    approval.setRequestedPercent(req.discountPercent());
+                    approval.setAmountMinor(order.getTotals().getSubtotalMinor() * req.discountPercent() / 100);
+                    approval.setReason(req.discountReason() != null ? req.discountReason() : "Requested POS discount");
+                    approval.setRequestedBy(actor.userId());
+                    approval.setRequestedByName(actor.fullName());
+                    approvalRepo.save(approval);
+                    throw ApiException.forbidden("DISCOUNT_APPROVAL_REQUIRED",
+                            "Discount " + req.discountPercent() + "% exceeds your limit (" + maxDiscount + "%). Approval request sent to manager.");
+                }
             }
-            order.setDiscountPercentApplied(req.discountPercent());
-            order.setDiscountReason(req.discountReason());
+            order.setDiscountPercentApplied(pct);
+            order.setDiscountReason(req.discountReason() != null ? req.discountReason() : (order.isBogoApplied() ? "BOGO Offer" : order.getDiscountReason()));
             long extra = order.isBogoApplied() ? computeBogoDiscount(order.getItems()) : 0L;
-            order.setTotals(pricingEngine.calculateTotals(order.getItems(), branch, order.getOrderType(), req.discountPercent(), extra));
+            order.setTotals(pricingEngine.calculateTotals(order.getItems(), branch, order.getOrderType(), pct, extra));
         }
 
         HotelSettings settings = hotelRepo.findByTenantId(actor.tenantId()).orElse(null);

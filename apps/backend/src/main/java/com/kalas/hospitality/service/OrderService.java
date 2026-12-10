@@ -232,6 +232,20 @@ public class OrderService {
         return order;
     }
 
+    public Order discardHoldOrder(TenantPrincipal actor, String orderId) {
+        Order order = getAuthorizedOrder(actor, orderId);
+        if (!"HOLD".equals(order.getStatus()) && !"DRAFT".equals(order.getStatus())) {
+            throw ApiException.badRequest("NOT_HOLD_ORDER", "Only Hold or Draft orders can be discarded directly.");
+        }
+        order.setStatus("CANCELLED");
+        order.touch();
+        order = orderRepo.save(order);
+        auditService.record(actor, actor.tenantId(), order.getBranchId(), "HOLD_ORDER_DISCARDED", "Order", orderId, "Discarded Hold/Draft bill", "HOLD", "CANCELLED");
+        outboxService.recordAndBroadcast(actor.tenantId(), order.getBranchId(), "ORDER", order.getId(), order.getRevision(),
+                "OrderUpdated", "orders", Map.of("orderNumber", order.getOrderNumber(), "status", order.getStatus()));
+        return order;
+    }
+
     private List<Order.OrderItemSnapshot> buildSnapshots(String tenantId, List<OrderPricingEngine.OrderLineInput> inputs, String orderType) {
         List<Order.OrderItemSnapshot> snapshots = new ArrayList<>();
         for (OrderPricingEngine.OrderLineInput line : inputs) {
