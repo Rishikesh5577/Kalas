@@ -1,5 +1,5 @@
 import React from 'react';
-import { PageHeader } from '../core/ui';
+import { EmptyState, PageHeader } from '../core/ui';
 import type { KalasApiClient } from '../core/api';
 import type { HotelSettingsDto } from '../core/contracts';
 
@@ -7,14 +7,27 @@ export function SettingsPage({
   api,
   settings,
   onSettingsChange,
+  onReload,
   pushToast,
 }: {
   api: KalasApiClient;
   settings: HotelSettingsDto | null;
   onSettingsChange: (next: HotelSettingsDto) => void;
+  onReload: () => Promise<void>;
   pushToast: (msg: string, kind?: 'info' | 'success' | 'error') => void;
 }) {
-  if (!settings) return null;
+  if (!settings) {
+    return (
+      <>
+        <PageHeader title="Business & Tax Settings" subtitle="Changes to tax, invoice numbering, and approval thresholds are audited." />
+        <EmptyState
+          title="Settings not loaded"
+          description="Verify the backend server is reachable and refresh."
+          action={<button type="button" className="k-btn k-btn-primary" onClick={() => void onReload()}>Retry</button>}
+        />
+      </>
+    );
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

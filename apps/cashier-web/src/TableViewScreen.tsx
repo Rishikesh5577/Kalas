@@ -35,6 +35,7 @@ export function TableViewScreen({
 }) {
   const [moveMode, setMoveMode] = useState(false);
   const [moveSourceOrderId, setMoveSourceOrderId] = useState<string | null>(null);
+  const [selectedAreaId, setSelectedAreaId] = useState<string>('ALL');
   const [addTableOpen, setAddTableOpen] = useState(false);
   const [reserveOpen, setReserveOpen] = useState(false);
   const [reservedActionTable, setReservedActionTable] = useState<DiningTableDto | null>(null);
@@ -64,23 +65,28 @@ export function TableViewScreen({
   }, [orders]);
 
   const groupedSections = useMemo(() => {
-    const known = new Map<string, { name: string; tables: DiningTableDto[] }>();
+    const known = new Map<string, { id: string; name: string; tables: DiningTableDto[] }>();
     for (const s of sections) {
-      known.set(s.id, { name: s.name, tables: [] });
+      known.set(s.id, { id: s.id, name: s.name, tables: [] });
     }
     for (const t of tables) {
       const bucket = known.get(t.sectionId);
       if (bucket) {
         bucket.tables.push(t);
       } else {
-        const key = t.sectionName || 'Floor';
-        const existing = known.get(key) ?? { name: key, tables: [] };
+        const fallbackKey = `__name:${t.sectionName || 'General Area'}`;
+        const existing = known.get(fallbackKey) ?? { id: fallbackKey, name: t.sectionName || 'General Area', tables: [] };
         existing.tables.push(t);
-        known.set(key, existing);
+        known.set(fallbackKey, existing);
       }
     }
-    return Array.from(known.values()).filter((g) => g.tables.length > 0);
+    return Array.from(known.values()).filter((g) => !g.id.startsWith('__name:') || g.tables.length > 0);
   }, [sections, tables]);
+
+  const visibleGroups = useMemo(() => {
+    if (selectedAreaId === 'ALL') return groupedSections;
+    return groupedSections.filter((g) => g.id === selectedAreaId);
+  }, [groupedSections, selectedAreaId]);
 
   const getVisualState = (t: DiningTableDto): { cls: string; label: string; order?: OrderDto } => {
     const ord = orderByTableId.get(t.id);
@@ -96,7 +102,7 @@ export function TableViewScreen({
       return { cls: 'running', label: formatMoneyMinor(ord.totals.totalMinor), order: ord };
     }
     if (t.status === 'OCCUPIED') return { cls: 'running', label: 'Running' };
-    return { cls: '', label: `${t.capacity} Seats` };
+    return { cls: '', label: `${t.capacity} ${t.capacity === 1 ? 'Chair' : 'Chairs'}` };
   };
 
   const handleTileClick = async (t: DiningTableDto) => {
@@ -147,7 +153,11 @@ export function TableViewScreen({
               type="button"
               className="pp-btn-red"
               onClick={() => {
-                setNewTableForm({ sectionId: sections[0]?.id ?? '', tableNumber: '', capacity: 4 });
+                const defaultSection =
+                  selectedAreaId !== 'ALL' && sections.some((s) => s.id === selectedAreaId)
+                    ? selectedAreaId
+                    : sections[0]?.id ?? '';
+                setNewTableForm({ sectionId: defaultSection, tableNumber: '', capacity: 4 });
                 setAddTableOpen(true);
               }}
             >
@@ -204,77 +214,120 @@ export function TableViewScreen({
         </div>
       </div>
 
-      {groupedSections.map((group) => (
-        <div key={group.name}>
-          <div className="pp-floor-title">{group.name}</div>
-          <div className="pp-table-grid">
-            {group.tables.map((t) => {
-              const vs = getVisualState(t);
-              const isMoveSource = Boolean(vs.order && vs.order.id === moveSourceOrderId);
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  className={`pp-table-tile ${vs.cls} ${isMoveSource ? 'move-source' : ''}`}
-                  onClick={() => void handleTileClick(t)}
-                  title={t.reservationName ? `Reserved: ${t.reservationName}` : `Table ${t.tableNumber}`}
-                >
-                  <strong style={{ fontSize: 14 }}>{t.tableNumber}</strong>
-                  <span style={{ fontSize: 11, marginTop: 3, opacity: 0.85 }}>{vs.label}</span>
-                  {t.status === 'PAID' && (
-                    <span style={{ fontSize: 10, marginTop: 2, fontWeight: 700 }}>Tap to Clear</span>
-                  )}
-                </button>
-              );
-            })}
+      {groupedSections.length > 0 && (
+        <div className="k-row" style={{ gap: 8, marginBottom: 12 }}>
+          <button
+            type="button"
+            className={selectedAreaId === 'ALL' ? 'pp-btn-red' : 'pp-btn-outline'}
+            style={{ padding: '5px 12px', fontSize: 12 }}
+            onClick={() => setSelectedAreaId('ALL')}
+          >
+            All Areas ({tables.length})
+          </button>
+          {groupedSections.map((group) => (
+            <button
+              key={group.id}
+              type="button"
+              className={selectedAreaId === group.id ? 'pp-btn-red' : 'pp-btn-outline'}
+              style={{ padding: '5px 12px', fontSize: 12 }}
+              onClick={() => setSelectedAreaId(group.id)}
+            >
+              {group.name} ({group.tables.length})
+            </button>
+          ))}
+        </div>
+      )}
+
+      {visibleGroups.map((group) => (
+        <div key={group.id}>
+          <div className="pp-floor-title">
+            {group.name} ({group.tables.length})
           </div>
+          {group.tables.length === 0 ? (
+            <div className="k-muted" style={{ padding: '6px 0 12px' }}>
+              No tables added in {group.name} yet.
+            </div>
+          ) : (
+            <div className="pp-table-grid">
+              {group.tables.map((t) => {
+                const vs = getVisualState(t);
+                const isMoveSource = Boolean(vs.order && vs.order.id === moveSourceOrderId);
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className={`pp-table-tile ${vs.cls} ${isMoveSource ? 'move-source' : ''}`}
+                    onClick={() => void handleTileClick(t)}
+                    title={t.reservationName ? `Reserved: ${t.reservationName}` : `Table ${t.tableNumber}`}
+                  >
+                    <strong style={{ fontSize: 14 }}>{t.tableNumber}</strong>
+                    <span style={{ fontSize: 11, marginTop: 3, opacity: 0.85 }}>{vs.label}</span>
+                    {t.status === 'PAID' && (
+                      <span style={{ fontSize: 10, marginTop: 2, fontWeight: 700 }}>Tap to Clear</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       ))}
 
-      <Modal open={addTableOpen} title="Add Dining Table" onClose={() => setAddTableOpen(false)}>
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            await onAddTable(newTableForm);
-            setAddTableOpen(false);
-          }}
-        >
-          <div className="k-field">
-            <label className="k-label">Floor Section</label>
-            <select
-              className="k-select"
-              value={newTableForm.sectionId}
-              onChange={(e) => setNewTableForm({ ...newTableForm, sectionId: e.target.value })}
-            >
-              {sections.map((s) => (
-                <option key={s.id} value={s.id}>{s.name}</option>
-              ))}
-            </select>
+      <Modal open={addTableOpen} title="Add Table to Area" onClose={() => setAddTableOpen(false)}>
+        {sections.length === 0 ? (
+          <div className="k-banner k-banner-warning" style={{ marginBottom: 0 }}>
+            No dining areas configured yet. Ask Hotel Admin to add an area first (e.g. First Floor, Second Room).
           </div>
-          <div className="k-grid k-grid-2">
+        ) : (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await onAddTable(newTableForm);
+              setAddTableOpen(false);
+            }}
+          >
             <div className="k-field">
-              <label className="k-label">Table Number / Name</label>
-              <input
-                className="k-input"
+              <label className="k-label">1. Select Area</label>
+              <select
+                className="k-select"
                 required
-                placeholder="e.g. 21 or Hall 2"
-                value={newTableForm.tableNumber}
-                onChange={(e) => setNewTableForm({ ...newTableForm, tableNumber: e.target.value })}
-              />
+                value={newTableForm.sectionId}
+                onChange={(e) => setNewTableForm({ ...newTableForm, sectionId: e.target.value })}
+              >
+                {sections.map((s) => (
+                  <option key={s.id} value={s.id}>{s.name}</option>
+                ))}
+              </select>
             </div>
-            <div className="k-field">
-              <label className="k-label">Seats</label>
-              <input
-                className="k-input"
-                type="number"
-                min={1}
-                value={newTableForm.capacity}
-                onChange={(e) => setNewTableForm({ ...newTableForm, capacity: Number(e.target.value) })}
-              />
+            <div className="k-grid k-grid-2">
+              <div className="k-field">
+                <label className="k-label">2. Table Number / Name</label>
+                <input
+                  className="k-input"
+                  required
+                  placeholder="e.g. 21 or Hall 2"
+                  value={newTableForm.tableNumber}
+                  onChange={(e) => setNewTableForm({ ...newTableForm, tableNumber: e.target.value })}
+                />
+              </div>
+              <div className="k-field">
+                <label className="k-label">3. Number of Chairs</label>
+                <input
+                  className="k-input"
+                  type="number"
+                  min={1}
+                  max={100}
+                  required
+                  value={newTableForm.capacity}
+                  onChange={(e) => setNewTableForm({ ...newTableForm, capacity: Number(e.target.value) })}
+                />
+              </div>
             </div>
-          </div>
-          <button type="submit" className="pp-btn-red">Create Table</button>
-        </form>
+            <button type="submit" className="pp-btn-red" disabled={!newTableForm.sectionId}>
+              Create Table
+            </button>
+          </form>
+        )}
       </Modal>
 
       <Modal open={reserveOpen} title="Table Reservation" onClose={() => setReserveOpen(false)}>
@@ -362,7 +415,7 @@ export function TableViewScreen({
               {reservedActionTable.reservationTime && (
                 <div><strong>Time:</strong> {reservedActionTable.reservationTime}</div>
               )}
-              <div><strong>Seats / Pax:</strong> {reservedActionTable.guestCount ?? reservedActionTable.capacity}</div>
+              <div><strong>Chairs / Pax:</strong> {reservedActionTable.guestCount ?? reservedActionTable.capacity}</div>
             </div>
             <div className="k-between" style={{ paddingTop: 10, borderTop: '1px solid #e5e7eb' }}>
               <button

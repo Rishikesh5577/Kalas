@@ -7,5 +7,6 @@ import java.util.Optional;
 
 public interface IngredientRepository extends MongoRepository<Ingredient, String> {
     List<Ingredient> findByTenantIdAndBranchIdOrderByNameAsc(String tenantId, String branchId);
+    List<Ingredient> findByTenantIdOrderByNameAsc(String tenantId);
     Optional<Ingredient> findByIdAndTenantId(String id, String tenantId);
 }

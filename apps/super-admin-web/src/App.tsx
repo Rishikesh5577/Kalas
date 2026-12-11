@@ -90,44 +90,58 @@ export default function App() {
 
   const [statusFilter, setStatusFilter] = useState('');
   const [regionFilter, setRegionFilter] = useState('');
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     if (!user) return;
-    try {
-      const [ov, ts, ps, fl, an, hl, pu] = await Promise.all([
-        api.get<PlatformOverviewDto>('/api/v1/platform/overview'),
-        api.get<TenantDto[]>(`/api/v1/platform/tenants?status=${encodeURIComponent(statusFilter)}&region=${encodeURIComponent(regionFilter)}`),
-        api.get<SubscriptionPlanDto[]>('/api/v1/platform/plans'),
-        api.get<FeatureFlagDto[]>('/api/v1/platform/feature-flags'),
-        api.get<AnnouncementDto[]>('/api/v1/platform/announcements'),
-        api.get<Record<string, unknown>>('/api/v1/platform/health'),
-        api.get<PlatformUserSummary[]>('/api/v1/platform/users'),
-      ]);
-      setOverview(ov);
-      setTenants(ts);
-      setPlans(ps);
-      setFlags(fl);
-      setAnnouncements(an);
-      setHealth(hl);
-      setPlatformUsers(pu);
-      if (hasPermission(user.permissions, PERMISSIONS.PLATFORM_SUBSCRIPTIONS_READ)) {
-        const [subs, invs] = await Promise.all([
-          api.get<SubscriptionDto[]>('/api/v1/platform/subscriptions'),
-          api.get<PlatformInvoiceDto[]>('/api/v1/platform/invoices'),
-        ]);
-        setSubscriptions(subs);
-        setInvoices(invs);
-      }
-      if (hasPermission(user.permissions, PERMISSIONS.PLATFORM_SUPPORT_MANAGE)) {
-        setTickets(await api.get<SupportTicketDto[]>('/api/v1/platform/support-tickets'));
-      }
-      if (hasPermission(user.permissions, PERMISSIONS.PLATFORM_AUDIT_READ)) {
-        setAuditLogs(await api.get<AuditLogDto[]>('/api/v1/platform/audit-logs'));
-      }
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Failed to load platform data', 'error');
+    setLoadError(null);
+    const core = await Promise.allSettled([
+      api.get<PlatformOverviewDto>('/api/v1/platform/overview'),
+      api.get<TenantDto[]>(`/api/v1/platform/tenants?status=${encodeURIComponent(statusFilter)}&region=${encodeURIComponent(regionFilter)}`),
+      api.get<SubscriptionPlanDto[]>('/api/v1/platform/plans'),
+      api.get<FeatureFlagDto[]>('/api/v1/platform/feature-flags'),
+      api.get<AnnouncementDto[]>('/api/v1/platform/announcements'),
+      api.get<Record<string, unknown>>('/api/v1/platform/health'),
+      api.get<PlatformUserSummary[]>('/api/v1/platform/users'),
+    ]);
+
+    const errors: string[] = [];
+    const pick = <T,>(r: PromiseSettledResult<unknown>, apply: (v: T) => void) => {
+      if (r.status === 'fulfilled') apply(r.value as T);
+      else errors.push(r.reason instanceof Error ? r.reason.message : 'Request failed');
+    };
+
+    pick<PlatformOverviewDto>(core[0], setOverview);
+    pick<TenantDto[]>(core[1], setTenants);
+    pick<SubscriptionPlanDto[]>(core[2], setPlans);
+    pick<FeatureFlagDto[]>(core[3], setFlags);
+    pick<AnnouncementDto[]>(core[4], setAnnouncements);
+    pick<Record<string, unknown>>(core[5], setHealth);
+    pick<PlatformUserSummary[]>(core[6], setPlatformUsers);
+
+    const optionalCalls: Promise<void>[] = [];
+    if (hasPermission(user.permissions, PERMISSIONS.PLATFORM_SUBSCRIPTIONS_READ)) {
+      optionalCalls.push(
+        api.get<SubscriptionDto[]>('/api/v1/platform/subscriptions').then(setSubscriptions),
+        api.get<PlatformInvoiceDto[]>('/api/v1/platform/invoices').then(setInvoices),
+      );
     }
-  }, [api, pushToast, regionFilter, statusFilter, user]);
+    if (hasPermission(user.permissions, PERMISSIONS.PLATFORM_SUPPORT_MANAGE)) {
+      optionalCalls.push(api.get<SupportTicketDto[]>('/api/v1/platform/support-tickets').then(setTickets));
+    }
+    if (hasPermission(user.permissions, PERMISSIONS.PLATFORM_AUDIT_READ)) {
+      optionalCalls.push(api.get<AuditLogDto[]>('/api/v1/platform/audit-logs').then(setAuditLogs));
+    }
+    const extra = await Promise.allSettled(optionalCalls);
+    for (const e of extra) {
+      if (e.status === 'rejected') {
+        errors.push(e.reason instanceof Error ? e.reason.message : 'Request failed');
+      }
+    }
+    if (errors.length > 0) {
+      setLoadError(`${errors.length} platform endpoint(s) failed (${errors[0]})`);
+    }
+  }, [api, regionFilter, statusFilter, user]);
 
   useEffect(() => {
     void loadAll();
@@ -159,6 +173,14 @@ export default function App() {
       onSelectSection={(id) => setSection(id as SuperAdminRoute)}
       showBranchSelector={false}
     >
+      {loadError && (
+        <div className="k-banner k-banner-warning">
+          <span><strong>Warning:</strong> {loadError}</span>
+          <button type="button" className="k-btn k-btn-sm k-btn-primary" onClick={() => void loadAll()}>
+            Retry
+          </button>
+        </div>
+      )}
       {section === 'overview' && (
         <OverviewPage overview={overview} tenants={tenants} auditLogs={auditLogs} onRefresh={loadAll} />
       )}

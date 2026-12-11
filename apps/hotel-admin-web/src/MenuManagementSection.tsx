@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Edit3, Plus, Search, Star, Trash2 } from 'lucide-react';
+import { Edit3, FolderPlus, Plus, Search, Star, Trash2 } from 'lucide-react';
 import type { KalasApiClient } from './core/api';
 import type { MenuAddonGroupDto, MenuCategoryDto, MenuItemDto } from './core/contracts';
 import { formatMoneyMinor } from './core/permissions';
@@ -141,6 +141,8 @@ export function MenuManagementSection({
   const [selectedCat, setSelectedCat] = useState('');
   const [search, setSearch] = useState('');
   const [catName, setCatName] = useState('');
+  const [catModalOpen, setCatModalOpen] = useState(false);
+  const [savingCat, setSavingCat] = useState(false);
   const [editingPriceId, setEditingPriceId] = useState<string | null>(null);
   const [inlinePriceRupees, setInlinePriceRupees] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -169,17 +171,34 @@ export function MenuManagementSection({
     setModalOpen(true);
   };
 
+  const openCreateCategory = () => {
+    setCatName('');
+    setCatModalOpen(true);
+  };
+
   const handleSaveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!catName.trim()) return;
-    await api.post('/api/v1/menu/categories', {
-      name: catName.trim(),
-      sortOrder: categories.length + 1,
-      active: true,
-    });
-    setCatName('');
-    pushToast('Category added', 'success');
-    await onReload();
+    const trimmed = catName.trim();
+    if (!trimmed) {
+      pushToast('Please enter a category name', 'error');
+      return;
+    }
+    setSavingCat(true);
+    try {
+      await api.post('/api/v1/menu/categories', {
+        name: trimmed,
+        sortOrder: categories.length + 1,
+        active: true,
+      });
+      setCatName('');
+      setCatModalOpen(false);
+      pushToast(`Category "${trimmed}" added`, 'success');
+      await onReload();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to add category', 'error');
+    } finally {
+      setSavingCat(false);
+    }
   };
 
   const saveInlinePrice = async (item: MenuItemDto) => {
@@ -267,53 +286,46 @@ export function MenuManagementSection({
         title="Menu Management & Pricing"
         subtitle="Manage item prices (in ₹), short codes, variations (Small/Medium/Large), addon rules, and availability live across POS & Waiter."
         actions={
-          <button type="button" className="k-btn k-btn-primary" onClick={openCreate}>
-            <Plus size={15} /> Add Menu Item
-          </button>
+          <>
+            <button type="button" className="k-btn" onClick={openCreateCategory}>
+              <FolderPlus size={15} /> + Add Category
+            </button>
+            <button type="button" className="k-btn k-btn-primary" onClick={openCreate}>
+              <Plus size={15} /> Add Menu Item
+            </button>
+          </>
         }
       />
 
       <div className="k-card" style={{ marginBottom: 14 }}>
-        <div className="k-between" style={{ gap: 12 }}>
-          <div className="k-row" style={{ flex: 1 }}>
-            <div style={{ position: 'relative', flex: '1 1 240px', maxWidth: 340 }}>
-              <Search size={14} style={{ position: 'absolute', left: 10, top: 11, color: '#6b7280' }} />
-              <input
-                className="k-input"
-                style={{ paddingLeft: 32 }}
-                placeholder="Search item name or short code..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
-            <button
-              type="button"
-              className={`k-btn k-btn-sm ${!selectedCat ? 'k-btn-primary' : ''}`}
-              onClick={() => setSelectedCat('')}
-            >
-              All ({menuItems.length})
-            </button>
-            {categories.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                className={`k-btn k-btn-sm ${selectedCat === c.id ? 'k-btn-primary' : ''}`}
-                onClick={() => setSelectedCat(c.id)}
-              >
-                {c.name}
-              </button>
-            ))}
-          </div>
-          <form className="k-row" onSubmit={(e) => void handleSaveCategory(e)}>
+        <div className="k-row" style={{ flex: 1 }}>
+          <div style={{ position: 'relative', flex: '1 1 240px', maxWidth: 340 }}>
+            <Search size={14} style={{ position: 'absolute', left: 10, top: 11, color: '#6b7280' }} />
             <input
               className="k-input"
-              style={{ width: 170 }}
-              placeholder="New Category..."
-              value={catName}
-              onChange={(e) => setCatName(e.target.value)}
+              style={{ paddingLeft: 32 }}
+              placeholder="Search item name or short code..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
             />
-            <button type="submit" className="k-btn k-btn-sm">+ Category</button>
-          </form>
+          </div>
+          <button
+            type="button"
+            className={`k-btn k-btn-sm ${!selectedCat ? 'k-btn-primary' : ''}`}
+            onClick={() => setSelectedCat('')}
+          >
+            All ({menuItems.length})
+          </button>
+          {categories.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              className={`k-btn k-btn-sm ${selectedCat === c.id ? 'k-btn-primary' : ''}`}
+              onClick={() => setSelectedCat(c.id)}
+            >
+              {c.name}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -737,6 +749,37 @@ export function MenuManagementSection({
           <button type="submit" className="k-btn k-btn-primary" style={{ marginTop: 8 }}>
             {form.id ? 'Save Item & Pricing Changes' : 'Create Menu Item'}
           </button>
+        </form>
+      </Modal>
+
+      <Modal open={catModalOpen} title="Add Menu Category" onClose={() => setCatModalOpen(false)}>
+        <form onSubmit={(e) => void handleSaveCategory(e)}>
+          <div className="k-field">
+            <label className="k-label">Category Name</label>
+            <input
+              className="k-input"
+              required
+              autoFocus
+              placeholder="e.g. Starters, Main Course, Chinese, Beverages, Desserts"
+              value={catName}
+              onChange={(e) => setCatName(e.target.value)}
+            />
+            <span className="k-muted">
+              Categories appear immediately in the menu filter, Add Menu Item form, Cashier POS, and Customer QR menu.
+            </span>
+          </div>
+          <div className="k-row" style={{ justifyContent: 'flex-end', marginTop: 16 }}>
+            <button type="button" className="k-btn" onClick={() => setCatModalOpen(false)}>
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="k-btn k-btn-primary"
+              disabled={savingCat || !catName.trim()}
+            >
+              {savingCat ? 'Creating...' : 'Create Category'}
+            </button>
+          </div>
         </form>
       </Modal>
     </>

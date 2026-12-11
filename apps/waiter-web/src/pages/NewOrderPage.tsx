@@ -60,7 +60,7 @@ export function NewOrderPage({
     <>
       <PageHeader
         title={addToOrderTarget ? `Add KOT Items to ${addToOrderTarget.orderNumber}` : 'Take Table Order'}
-        subtitle="Simple category & short-code ordering; menu cached locally for Wi-Fi drops."
+        subtitle="Live category & short-code ordering synced directly with Kitchen & POS."
       />
       <div className="ppw-order-layout">
         <div className="ppw-cat-rail">

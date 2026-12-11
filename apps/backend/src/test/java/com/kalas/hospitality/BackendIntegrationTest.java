@@ -515,6 +515,52 @@ class BackendIntegrationTest {
                                     {"email": "newcashier@saffron.io", "password": "SelfChanged#88", "deviceId": "cashier-web"}
                                     """))
                     .andExpect(status().isOk());
+
+            // Verify Hotel Admin & Manager Dashboard endpoints all return 200 OK
+            for (String adminUrl : new String[]{
+                    "/api/v1/business/dashboard?branchId=" + t2.getBranchId(),
+                    "/api/v1/business/settings",
+                    "/api/v1/staff?branchId=" + t2.getBranchId(),
+                    "/api/v1/menu/categories",
+                    "/api/v1/menu/items",
+                    "/api/v1/tables/sections?branchId=" + t2.getBranchId(),
+                    "/api/v1/tables?branchId=" + t2.getBranchId(),
+                    "/api/v1/orders?branchId=" + t2.getBranchId(),
+                    "/api/v1/bills?branchId=" + t2.getBranchId(),
+                    "/api/v1/payments?branchId=" + t2.getBranchId(),
+                    "/api/v1/approvals?branchId=" + t2.getBranchId(),
+                    "/api/v1/inventory/summary?branchId=" + t2.getBranchId(),
+                    "/api/v1/suppliers",
+                    "/api/v1/purchases?branchId=" + t2.getBranchId(),
+                    "/api/v1/expenses?branchId=" + t2.getBranchId(),
+                    "/api/v1/finance/summary?branchId=" + t2.getBranchId(),
+                    "/api/v1/customers",
+                    "/api/v1/business/audit-logs?branchId=" + t2.getBranchId(),
+                    "/api/v1/sync/status"
+            }) {
+                mockMvc.perform(get(adminUrl)
+                                .header("Authorization", "Bearer " + ownerToken))
+                        .andExpect(status().isOk());
+            }
+
+            for (String mgrUrl : new String[]{
+                    "/api/v1/manager/dashboard?branchId=" + t2.getBranchId(),
+                    "/api/v1/orders/live?branchId=" + t2.getBranchId(),
+                    "/api/v1/tables?branchId=" + t2.getBranchId(),
+                    "/api/v1/staff?branchId=" + t2.getBranchId(),
+                    "/api/v1/kitchen/tickets?branchId=" + t2.getBranchId(),
+                    "/api/v1/inventory/summary?branchId=" + t2.getBranchId(),
+                    "/api/v1/suppliers",
+                    "/api/v1/purchases?branchId=" + t2.getBranchId(),
+                    "/api/v1/approvals?branchId=" + t2.getBranchId(),
+                    "/api/v1/feedback?branchId=" + t2.getBranchId(),
+                    "/api/v1/cash-shifts?branchId=" + t2.getBranchId(),
+                    "/api/v1/business/audit-logs?branchId=" + t2.getBranchId()
+            }) {
+                mockMvc.perform(get(mgrUrl)
+                                .header("Authorization", "Bearer " + mgrToken))
+                        .andExpect(status().isOk());
+            }
         } finally {
             mongoTemplate.getDb().drop();
         }

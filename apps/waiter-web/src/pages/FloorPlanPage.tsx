@@ -12,7 +12,7 @@ export function FloorPlanPage({
 }) {
   return (
     <WaiterTablesBoard
-      title="Full Floor Plan"
+      title="Areas & Tables"
       tables={tables}
       orders={orders}
       onSelectTable={onSelectTable}

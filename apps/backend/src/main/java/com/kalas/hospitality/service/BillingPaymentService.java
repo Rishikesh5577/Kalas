@@ -389,6 +389,9 @@ public class BillingPaymentService {
     }
 
     public CashShift addCashMovement(TenantPrincipal actor, String shiftId, CashMovementRequest req) {
+        if (req.amountMinor() <= 0) {
+            throw ApiException.badRequest("INVALID_CASH_MOVEMENT", "Cash movement amount must be positive.");
+        }
         CashShift shift = shiftRepo.findByIdAndTenantId(shiftId, actor.tenantId())
                 .orElseThrow(() -> ApiException.notFound("SHIFT_NOT_FOUND", "Cash shift not found."));
         if (!"OPEN".equals(shift.getStatus())) {
@@ -427,6 +430,9 @@ public class BillingPaymentService {
     }
 
     public List<CashShift> listShifts(TenantPrincipal actor, String branchId) {
+        if (branchId == null || branchId.isBlank()) {
+            return shiftRepo.findByTenantIdOrderByOpenedAtDesc(actor.tenantId());
+        }
         return shiftRepo.findByTenantIdAndBranchIdOrderByOpenedAtDesc(actor.tenantId(), branchId);
     }
 }

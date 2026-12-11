@@ -12,7 +12,7 @@ export function ShiftProfilePage({
 }) {
   return (
     <>
-      <PageHeader title="My Shift & Offline Queue" subtitle="Cached menu & outbox state for Wi-Fi / LAN interruptions." />
+      <PageHeader title="My Shift & Sync Queue" subtitle="Active shift details and live command queue status." />
       <div className="k-card">
         <div><strong>{user.fullName}</strong> ({user.email})</div>
         <div className="k-muted" style={{ marginTop: 4 }}>Role: {user.activeRole} · Pending Offline Commands: {queueLength}</div>

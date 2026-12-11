@@ -1,56 +1,700 @@
-import { PageHeader, StatusBadge } from '../core/ui';
+import { useMemo, useState } from 'react';
+import { Check, Eye, RefreshCw, Search, X } from 'lucide-react';
+import type { KalasApiClient } from '../core/api';
+import { EmptyState, Modal, PageHeader, StatCard, StatusBadge } from '../core/ui';
 import { formatMoneyMinor } from '../core/permissions';
-import type { InvoiceDto, PaymentDto } from '../core/contracts';
+import type { ApprovalRequestDto, InvoiceDto, OrderDto, PaymentDto } from '../core/contracts';
+
+type BillingTab = 'orders' | 'invoices' | 'payments' | 'approvals';
 
 export function BillingPage({
+  api,
+  orders,
   invoices,
   payments,
+  approvals,
+  onReload,
+  pushToast,
 }: {
+  api: KalasApiClient;
+  orders: OrderDto[];
   invoices: InvoiceDto[];
   payments: PaymentDto[];
+  approvals: ApprovalRequestDto[];
+  onReload: () => Promise<void>;
+  pushToast: (msg: string, kind?: 'info' | 'success' | 'error') => void;
 }) {
+  const [tab, setTab] = useState<BillingTab>('invoices');
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [methodFilter, setMethodFilter] = useState<string>('ALL');
+  const [refreshing, setRefreshing] = useState(false);
+  const [decidingId, setDecidingId] = useState<string | null>(null);
+  const [selectedOrder, setSelectedOrder] = useState<OrderDto | null>(null);
+  const [selectedInvoice, setSelectedInvoice] = useState<InvoiceDto | null>(null);
+
+  const currency = invoices[0]?.currency ?? payments[0]?.currency ?? orders[0]?.totals.currency ?? 'INR';
+
+  const pendingApprovals = useMemo(
+    () => approvals.filter((a) => a.status === 'PENDING'),
+    [approvals]
+  );
+
+  const activeOrdersCount = useMemo(
+    () => orders.filter((o) => !['PAID', 'CANCELLED'].includes(o.status)).length,
+    [orders]
+  );
+  const paidOrdersCount = useMemo(
+    () => orders.filter((o) => o.status === 'PAID').length,
+    [orders]
+  );
+
+  const totalBilledMinor = useMemo(
+    () => invoices.reduce((sum, i) => sum + (i.totalMinor || 0), 0),
+    [invoices]
+  );
+  const unpaidInvoicesCount = useMemo(
+    () => invoices.filter((i) => i.status === 'ISSUED' || i.status === 'PARTIALLY_PAID').length,
+    [invoices]
+  );
+
+  const capturedMinor = useMemo(
+    () => payments.filter((p) => p.status === 'CAPTURED').reduce((sum, p) => sum + (p.amountMinor || 0), 0),
+    [payments]
+  );
+
+  const methodBreakdown = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of payments) {
+      if (p.status !== 'CAPTURED') continue;
+      map.set(p.method, (map.get(p.method) ?? 0) + (p.amountMinor || 0));
+    }
+    return Array.from(map.entries());
+  }, [payments]);
+
+  const q = search.trim().toLowerCase();
+
+  const filteredOrders = useMemo(() => {
+    return orders.filter((o) => {
+      if (statusFilter === 'ACTIVE' && ['PAID', 'CANCELLED'].includes(o.status)) return false;
+      if (statusFilter !== 'ALL' && statusFilter !== 'ACTIVE' && o.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        o.orderNumber.toLowerCase().includes(q) ||
+        (o.tableNumber ?? '').toLowerCase().includes(q) ||
+        (o.customerName ?? '').toLowerCase().includes(q) ||
+        o.orderType.toLowerCase().includes(q)
+      );
+    });
+  }, [orders, statusFilter, q]);
+
+  const filteredInvoices = useMemo(() => {
+    return invoices.filter((i) => {
+      if (statusFilter !== 'ALL' && i.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        i.invoiceNumber.toLowerCase().includes(q) ||
+        i.orderNumber.toLowerCase().includes(q) ||
+        (i.tableNumber ?? '').toLowerCase().includes(q) ||
+        (i.customerName ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [invoices, statusFilter, q]);
+
+  const filteredPayments = useMemo(() => {
+    return payments.filter((p) => {
+      if (methodFilter !== 'ALL' && p.method !== methodFilter) return false;
+      if (!q) return true;
+      return (
+        p.providerReference.toLowerCase().includes(q) ||
+        p.method.toLowerCase().includes(q) ||
+        p.capturedBy.toLowerCase().includes(q)
+      );
+    });
+  }, [payments, methodFilter, q]);
+
+  const filteredApprovals = useMemo(() => {
+    return approvals.filter((a) => {
+      if (statusFilter !== 'ALL' && a.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        a.targetLabel.toLowerCase().includes(q) ||
+        a.type.toLowerCase().includes(q) ||
+        a.requestedByName.toLowerCase().includes(q) ||
+        a.reason.toLowerCase().includes(q)
+      );
+    });
+  }, [approvals, statusFilter, q]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await onReload();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleDecision = async (ap: ApprovalRequestDto, approve: boolean) => {
+    setDecidingId(ap.id);
+    try {
+      await api.post(`/api/v1/approvals/${ap.id}/decision`, {
+        approve,
+        note: approve ? 'Approved by Owner' : 'Declined by Owner',
+      });
+      pushToast(`${ap.type.replace(/_/g, ' ')} ${approve ? 'approved' : 'declined'}`, 'success');
+      await onReload();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to update approval', 'error');
+    } finally {
+      setDecidingId(null);
+    }
+  };
+
+  const switchTab = (next: BillingTab) => {
+    setTab(next);
+    setStatusFilter('ALL');
+    setMethodFilter('ALL');
+  };
+
   return (
     <>
-      <PageHeader title="POS, Invoices & Approvals" subtitle="Immutable bills, captured payments, and threshold approval queue." />
-      <div className="k-grid k-grid-2">
-        <div className="k-card">
-          <h3 className="k-card-title">Issued Invoices ({invoices.length})</h3>
-          <div className="k-table-wrap">
-            <table className="k-table">
-              <thead><tr><th>Invoice</th><th>Order</th><th>Total</th><th>Reprints</th><th>Status</th></tr></thead>
-              <tbody>
-                {invoices.map((i) => (
-                  <tr key={i.id}>
-                    <td className="k-mono">{i.invoiceNumber}</td>
-                    <td className="k-mono">{i.orderNumber}</td>
-                    <td>{formatMoneyMinor(i.totalMinor, i.currency)}</td>
-                    <td>{i.reprintCount}</td>
-                    <td><StatusBadge status={i.status} /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-        <div className="k-card">
-          <h3 className="k-card-title">Payments Ledger ({payments.length})</h3>
-          <div className="k-table-wrap">
-            <table className="k-table">
-              <thead><tr><th>Ref</th><th>Method</th><th>Amount</th><th>Status</th></tr></thead>
-              <tbody>
-                {payments.map((p) => (
-                  <tr key={p.id}>
-                    <td className="k-mono">{p.providerReference}</td>
-                    <td>{p.method}</td>
-                    <td>{formatMoneyMinor(p.amountMinor, p.currency)}</td>
-                    <td><StatusBadge status={p.status} /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+      <PageHeader
+        title="Orders & Billing"
+        subtitle="Track customer orders, issued bills, captured payments, and pending discount/void/refund approvals."
+        actions={
+          <button type="button" className="k-btn" onClick={() => void handleRefresh()} disabled={refreshing}>
+            <RefreshCw size={15} /> {refreshing ? 'Refreshing...' : 'Refresh'}
+          </button>
+        }
+      />
+
+      {/* Top KPI Summary */}
+      <div className="k-grid k-grid-4" style={{ marginBottom: 16 }}>
+        <StatCard
+          label="Orders"
+          value={orders.length}
+          hint={`${activeOrdersCount} Active · ${paidOrdersCount} Paid`}
+        />
+        <StatCard
+          label="Issued Bills"
+          value={formatMoneyMinor(totalBilledMinor, currency)}
+          hint={`${invoices.length} Invoices · ${unpaidInvoicesCount} Unpaid`}
+          tone="info"
+        />
+        <StatCard
+          label="Captured Payments"
+          value={formatMoneyMinor(capturedMinor, currency)}
+          hint={`${payments.length} Transactions`}
+          tone="success"
+        />
+        <StatCard
+          label="Pending Approvals"
+          value={pendingApprovals.length}
+          hint={pendingApprovals.length > 0 ? 'Needs Owner review' : 'All requests cleared'}
+          tone={pendingApprovals.length > 0 ? 'warning' : 'neutral'}
+        />
       </div>
+
+      {/* Prominent Pending Approvals Action Queue (matches red sidebar badge) */}
+      {pendingApprovals.length > 0 && (
+        <div
+          className="k-card"
+          style={{
+            marginBottom: 16,
+            borderLeft: '4px solid var(--warning)',
+            background: '#fffbeb',
+          }}
+        >
+          <div className="k-between" style={{ marginBottom: 10 }}>
+            <div>
+              <strong style={{ fontSize: 15, color: '#92400e' }}>
+                Pending Approvals ({pendingApprovals.length})
+              </strong>
+              <div className="k-muted" style={{ color: '#78350f' }}>
+                High-value discounts, void orders, or refunds awaiting owner approval
+              </div>
+            </div>
+            <button type="button" className="k-btn k-btn-sm" onClick={() => switchTab('approvals')}>
+              View All Approvals ({approvals.length})
+            </button>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {pendingApprovals.map((ap) => (
+              <div
+                key={ap.id}
+                className="k-between"
+                style={{
+                  background: '#ffffff',
+                  border: '1px solid #fde68a',
+                  borderRadius: 8,
+                  padding: '10px 14px',
+                }}
+              >
+                <div>
+                  <div className="k-row" style={{ gap: 8 }}>
+                    <StatusBadge status="PENDING" />
+                    <strong>{ap.type.replace(/_/g, ' ')}</strong>
+                    <span className="k-mono">{ap.targetLabel}</span>
+                    <strong>{formatMoneyMinor(ap.amountMinor, currency)}</strong>
+                  </div>
+                  <div className="k-muted" style={{ marginTop: 4 }}>
+                    Requested by <strong>{ap.requestedByName}</strong> · Reason: {ap.reason || 'Not specified'} ·{' '}
+                    {new Date(ap.createdAt).toLocaleString()}
+                  </div>
+                </div>
+                <div className="k-row" style={{ gap: 8 }}>
+                  <button
+                    type="button"
+                    className="k-btn k-btn-sm k-btn-success"
+                    disabled={decidingId === ap.id}
+                    onClick={() => void handleDecision(ap, true)}
+                  >
+                    <Check size={14} /> Approve
+                  </button>
+                  <button
+                    type="button"
+                    className="k-btn k-btn-sm k-btn-danger"
+                    disabled={decidingId === ap.id}
+                    onClick={() => void handleDecision(ap, false)}
+                  >
+                    <X size={14} /> Decline
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Main Systematic Tabbed Ledger */}
+      <div className="k-card">
+        <div className="k-between" style={{ marginBottom: 14, paddingBottom: 12, borderBottom: '1px solid var(--border)' }}>
+          <div className="k-row" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className={`k-btn k-btn-sm ${tab === 'invoices' ? 'k-btn-primary' : ''}`}
+              onClick={() => switchTab('invoices')}
+            >
+              Issued Invoices ({invoices.length})
+            </button>
+            <button
+              type="button"
+              className={`k-btn k-btn-sm ${tab === 'payments' ? 'k-btn-primary' : ''}`}
+              onClick={() => switchTab('payments')}
+            >
+              Payments Ledger ({payments.length})
+            </button>
+            <button
+              type="button"
+              className={`k-btn k-btn-sm ${tab === 'orders' ? 'k-btn-primary' : ''}`}
+              onClick={() => switchTab('orders')}
+            >
+              Orders ({orders.length})
+            </button>
+            <button
+              type="button"
+              className={`k-btn k-btn-sm ${tab === 'approvals' ? 'k-btn-primary' : ''}`}
+              onClick={() => switchTab('approvals')}
+            >
+              Approvals Log ({approvals.length})
+            </button>
+          </div>
+
+          <div style={{ position: 'relative', width: 260, maxWidth: '100%' }}>
+            <Search size={14} style={{ position: 'absolute', left: 10, top: 10, color: '#6b7280' }} />
+            <input
+              className="k-input"
+              style={{ paddingLeft: 30, paddingTop: 6, paddingBottom: 6, fontSize: 13 }}
+              placeholder="Search order, bill #, ref, guest..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+        </div>
+
+        {/* Sub-filters per active tab */}
+        {tab === 'invoices' && (
+          <>
+            <div className="k-row" style={{ gap: 6, marginBottom: 12 }}>
+              {['ALL', 'ISSUED', 'PARTIALLY_PAID', 'PAID', 'REFUNDED'].map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  className={`k-btn k-btn-sm ${statusFilter === st ? 'k-btn-primary' : ''}`}
+                  onClick={() => setStatusFilter(st)}
+                >
+                  {st === 'ALL' ? 'All Invoices' : st.replace(/_/g, ' ')}
+                </button>
+              ))}
+            </div>
+            {filteredInvoices.length === 0 ? (
+              <EmptyState
+                title="No invoices found"
+                description="Bills generated from Cashier POS or settled orders appear here with full GST & payment details."
+              />
+            ) : (
+              <div className="k-table-wrap">
+                <table className="k-table">
+                  <thead>
+                    <tr>
+                      <th>Invoice #</th>
+                      <th>Order #</th>
+                      <th>Table / Guest</th>
+                      <th>Subtotal</th>
+                      <th>GST / Tax</th>
+                      <th>Total</th>
+                      <th>Paid</th>
+                      <th>Reprints</th>
+                      <th>Status</th>
+                      <th>Issued At</th>
+                      <th>Details</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredInvoices.map((inv) => (
+                      <tr key={inv.id}>
+                        <td className="k-mono"><strong>{inv.invoiceNumber}</strong></td>
+                        <td className="k-mono">{inv.orderNumber}</td>
+                        <td>{inv.tableNumber ? `Table ${inv.tableNumber}` : inv.customerName ?? inv.orderType ?? '-'}</td>
+                        <td>{formatMoneyMinor(inv.subtotalMinor, inv.currency)}</td>
+                        <td>{formatMoneyMinor(inv.taxMinor, inv.currency)}</td>
+                        <td><strong>{formatMoneyMinor(inv.totalMinor, inv.currency)}</strong></td>
+                        <td>{formatMoneyMinor(inv.paidMinor, inv.currency)}</td>
+                        <td>{inv.reprintCount}</td>
+                        <td><StatusBadge status={inv.status} /></td>
+                        <td className="k-muted">{new Date(inv.issuedAt).toLocaleString()}</td>
+                        <td>
+                          <button type="button" className="k-btn k-btn-sm" onClick={() => setSelectedInvoice(inv)}>
+                            <Eye size={13} /> View Bill
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+
+        {tab === 'payments' && (
+          <>
+            <div className="k-between" style={{ marginBottom: 12 }}>
+              <div className="k-row" style={{ gap: 6 }}>
+                {['ALL', 'CASH', 'UPI', 'CARD', 'WALLET', 'OTHER'].map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    className={`k-btn k-btn-sm ${methodFilter === m ? 'k-btn-primary' : ''}`}
+                    onClick={() => setMethodFilter(m)}
+                  >
+                    {m === 'ALL' ? 'All Methods' : m}
+                  </button>
+                ))}
+              </div>
+              {methodBreakdown.length > 0 && (
+                <div className="k-row" style={{ gap: 10, fontSize: 12.5 }}>
+                  {methodBreakdown.map(([method, amt]) => (
+                    <span key={method} className="k-badge k-badge-neutral">
+                      {method}: {formatMoneyMinor(amt, currency)}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+            {filteredPayments.length === 0 ? (
+              <EmptyState
+                title="No payments recorded yet"
+                description="Cash, UPI, Card, and Gateway settlements captured at Cashier POS appear here automatically."
+              />
+            ) : (
+              <div className="k-table-wrap">
+                <table className="k-table">
+                  <thead>
+                    <tr>
+                      <th>Reference</th>
+                      <th>Method</th>
+                      <th>Amount</th>
+                      <th>Status</th>
+                      <th>Collected By</th>
+                      <th>Captured At</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredPayments.map((p) => (
+                      <tr key={p.id}>
+                        <td className="k-mono"><strong>{p.providerReference}</strong></td>
+                        <td><span className="k-badge k-badge-neutral">{p.method}</span></td>
+                        <td><strong>{formatMoneyMinor(p.amountMinor, p.currency)}</strong></td>
+                        <td><StatusBadge status={p.status} /></td>
+                        <td>{p.capturedBy}</td>
+                        <td className="k-muted">{new Date(p.capturedAt).toLocaleString()}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+
+        {tab === 'orders' && (
+          <>
+            <div className="k-row" style={{ gap: 6, marginBottom: 12 }}>
+              {[
+                { id: 'ALL', label: 'All Orders' },
+                { id: 'ACTIVE', label: 'Active' },
+                { id: 'BILLED', label: 'Billed' },
+                { id: 'PAID', label: 'Paid' },
+                { id: 'CANCELLED', label: 'Cancelled' },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`k-btn k-btn-sm ${statusFilter === opt.id ? 'k-btn-primary' : ''}`}
+                  onClick={() => setStatusFilter(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            {filteredOrders.length === 0 ? (
+              <EmptyState
+                title="No matching orders"
+                description="Dine-in, Takeaway, Delivery, and QR orders for the selected branch appear here."
+              />
+            ) : (
+              <div className="k-table-wrap">
+                <table className="k-table">
+                  <thead>
+                    <tr>
+                      <th>Order #</th>
+                      <th>Channel</th>
+                      <th>Table / Customer</th>
+                      <th>Items</th>
+                      <th>Total</th>
+                      <th>Status</th>
+                      <th>Created By</th>
+                      <th>Time</th>
+                      <th>Details</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredOrders.map((o) => (
+                      <tr key={o.id}>
+                        <td className="k-mono"><strong>{o.orderNumber}</strong></td>
+                        <td>{o.orderType.replace(/_/g, ' ')}</td>
+                        <td>{o.tableNumber ? `Table ${o.tableNumber}` : o.customerName ?? '-'}</td>
+                        <td>{o.items.length}</td>
+                        <td><strong>{formatMoneyMinor(o.totals.totalMinor, o.totals.currency)}</strong></td>
+                        <td><StatusBadge status={o.status} /></td>
+                        <td className="k-muted">{o.createdByName || '-'}</td>
+                        <td className="k-muted">{new Date(o.createdAt).toLocaleString()}</td>
+                        <td>
+                          <button type="button" className="k-btn k-btn-sm" onClick={() => setSelectedOrder(o)}>
+                            <Eye size={13} /> Items
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+
+        {tab === 'approvals' && (
+          <>
+            <div className="k-row" style={{ gap: 6, marginBottom: 12 }}>
+              {['ALL', 'PENDING', 'APPROVED', 'REJECTED'].map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  className={`k-btn k-btn-sm ${statusFilter === st ? 'k-btn-primary' : ''}`}
+                  onClick={() => setStatusFilter(st)}
+                >
+                  {st === 'ALL' ? 'All Requests' : st}
+                </button>
+              ))}
+            </div>
+            {filteredApprovals.length === 0 ? (
+              <EmptyState
+                title="No approval requests"
+                description="High-value discount, void order, refund, and purchase approval requests are logged here."
+              />
+            ) : (
+              <div className="k-table-wrap">
+                <table className="k-table">
+                  <thead>
+                    <tr>
+                      <th>Type</th>
+                      <th>Target</th>
+                      <th>Requested By</th>
+                      <th>Reason</th>
+                      <th>Amount</th>
+                      <th>Status</th>
+                      <th>Decision / Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredApprovals.map((ap) => (
+                      <tr key={ap.id}>
+                        <td><strong>{ap.type.replace(/_/g, ' ')}</strong></td>
+                        <td className="k-mono">{ap.targetLabel}</td>
+                        <td>{ap.requestedByName}</td>
+                        <td className="k-muted">{ap.reason || '-'}</td>
+                        <td><strong>{formatMoneyMinor(ap.amountMinor, currency)}</strong></td>
+                        <td><StatusBadge status={ap.status} /></td>
+                        <td>
+                          {ap.status === 'PENDING' ? (
+                            <div className="k-row" style={{ gap: 6 }}>
+                              <button
+                                type="button"
+                                className="k-btn k-btn-sm k-btn-success"
+                                disabled={decidingId === ap.id}
+                                onClick={() => void handleDecision(ap, true)}
+                              >
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                className="k-btn k-btn-sm k-btn-danger"
+                                disabled={decidingId === ap.id}
+                                onClick={() => void handleDecision(ap, false)}
+                              >
+                                Decline
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="k-muted">{ap.decisionNote || 'Processed'}</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Order Snapshot Modal */}
+      <Modal
+        open={Boolean(selectedOrder)}
+        title={selectedOrder ? `Order ${selectedOrder.orderNumber}` : ''}
+        onClose={() => setSelectedOrder(null)}
+      >
+        {selectedOrder && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="k-between" style={{ fontSize: 13 }}>
+              <span>
+                <strong>Channel:</strong> {selectedOrder.orderType.replace(/_/g, ' ')} ·{' '}
+                {selectedOrder.tableNumber ? `Table ${selectedOrder.tableNumber}` : selectedOrder.customerName ?? 'Walk-in'}
+              </span>
+              <StatusBadge status={selectedOrder.status} />
+            </div>
+            <div className="k-table-wrap">
+              <table className="k-table">
+                <thead>
+                  <tr>
+                    <th>Item</th>
+                    <th>Qty</th>
+                    <th>Unit</th>
+                    <th>Kitchen</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selectedOrder.items.map((it) => (
+                    <tr key={it.lineId}>
+                      <td>
+                        <strong>{it.nameSnapshot}</strong>
+                        {it.variantName ? <span className="k-muted"> ({it.variantName})</span> : null}
+                      </td>
+                      <td>{it.quantity}</td>
+                      <td>{formatMoneyMinor(it.unitPriceMinor + it.modifierTotalMinor, selectedOrder.totals.currency)}</td>
+                      <td><StatusBadge status={it.kitchenStatus} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="k-card" style={{ padding: 12, fontSize: 13 }}>
+              <div className="k-between"><span>Subtotal</span><span>{formatMoneyMinor(selectedOrder.totals.subtotalMinor, selectedOrder.totals.currency)}</span></div>
+              {selectedOrder.totals.discountMinor > 0 && (
+                <div className="k-between"><span>Discount</span><span>-{formatMoneyMinor(selectedOrder.totals.discountMinor, selectedOrder.totals.currency)}</span></div>
+              )}
+              <div className="k-between"><span>Tax (GST)</span><span>{formatMoneyMinor(selectedOrder.totals.taxMinor, selectedOrder.totals.currency)}</span></div>
+              <div className="k-between" style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--border)', fontWeight: 700, fontSize: 15 }}>
+                <span>Total</span>
+                <span>{formatMoneyMinor(selectedOrder.totals.totalMinor, selectedOrder.totals.currency)}</span>
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Invoice Bill Breakdown Modal */}
+      <Modal
+        open={Boolean(selectedInvoice)}
+        title={selectedInvoice ? `Invoice ${selectedInvoice.invoiceNumber}` : ''}
+        onClose={() => setSelectedInvoice(null)}
+      >
+        {selectedInvoice && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="k-between" style={{ fontSize: 13 }}>
+              <span>
+                <strong>Order:</strong> <span className="k-mono">{selectedInvoice.orderNumber}</span> ·{' '}
+                {selectedInvoice.tableNumber ? `Table ${selectedInvoice.tableNumber}` : selectedInvoice.customerName ?? '-'}
+              </span>
+              <StatusBadge status={selectedInvoice.status} />
+            </div>
+            <div className="k-table-wrap">
+              <table className="k-table">
+                <thead>
+                  <tr>
+                    <th>Item</th>
+                    <th>Qty</th>
+                    <th>Price</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selectedInvoice.items.map((it) => (
+                    <tr key={it.lineId}>
+                      <td>
+                        <strong>{it.nameSnapshot}</strong>
+                        {it.variantName ? <span className="k-muted"> ({it.variantName})</span> : null}
+                      </td>
+                      <td>{it.quantity}</td>
+                      <td>{formatMoneyMinor((it.unitPriceMinor + it.modifierTotalMinor) * it.quantity, selectedInvoice.currency)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="k-card" style={{ padding: 12, fontSize: 13 }}>
+              <div className="k-between"><span>Subtotal</span><span>{formatMoneyMinor(selectedInvoice.subtotalMinor, selectedInvoice.currency)}</span></div>
+              {selectedInvoice.discountMinor > 0 && (
+                <div className="k-between"><span>Discount</span><span>-{formatMoneyMinor(selectedInvoice.discountMinor, selectedInvoice.currency)}</span></div>
+              )}
+              {selectedInvoice.serviceChargeMinor > 0 && (
+                <div className="k-between"><span>Service Charge</span><span>{formatMoneyMinor(selectedInvoice.serviceChargeMinor, selectedInvoice.currency)}</span></div>
+              )}
+              <div className="k-between"><span>Tax (GST)</span><span>{formatMoneyMinor(selectedInvoice.taxMinor, selectedInvoice.currency)}</span></div>
+              <div className="k-between" style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--border)', fontWeight: 700, fontSize: 15 }}>
+                <span>Bill Total</span>
+                <span>{formatMoneyMinor(selectedInvoice.totalMinor, selectedInvoice.currency)}</span>
+              </div>
+              <div className="k-between k-muted" style={{ marginTop: 4 }}>
+                <span>Paid</span>
+                <span>{formatMoneyMinor(selectedInvoice.paidMinor, selectedInvoice.currency)}</span>
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
     </>
   );
 }

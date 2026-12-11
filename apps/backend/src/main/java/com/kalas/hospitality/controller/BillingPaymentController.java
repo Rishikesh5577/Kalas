@@ -5,6 +5,7 @@ import com.kalas.hospitality.domain.CashShift;
 import com.kalas.hospitality.domain.Invoice;
 import com.kalas.hospitality.domain.Payment;
 import com.kalas.hospitality.domain.RefundRecord;
+import com.kalas.hospitality.security.PermissionCatalog;
 import com.kalas.hospitality.security.TenantAccessGuard;
 import com.kalas.hospitality.security.TenantPrincipal;
 import com.kalas.hospitality.service.BillingPaymentService;
@@ -115,9 +116,13 @@ public class BillingPaymentController {
     }
 
     @GetMapping("/cash-shifts")
-    public ApiResponse<List<CashShift>> shifts(@RequestParam(required = false) String branchId) {
+    public ApiResponse<List<CashShift>> shifts(
+            @RequestParam(required = false) String branchId,
+            @RequestParam(required = false, defaultValue = "false") boolean allBranches) {
         TenantPrincipal actor = guard.requireAnyTenantPermission("cash_shift.open", "reports.shift.read", "billing.read");
-        String bId = guard.resolveBranchId(actor, branchId);
+        String bId = (allBranches && PermissionCatalog.HOTEL_ADMIN.equals(actor.role()) && (branchId == null || branchId.isBlank()))
+                ? null
+                : guard.resolveBranchId(actor, branchId);
         return ApiResponse.ok(billingService.listShifts(actor, bId));
     }
 

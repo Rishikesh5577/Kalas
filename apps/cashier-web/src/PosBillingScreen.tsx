@@ -30,7 +30,7 @@ export interface PosCartLine {
   notes: string;
 }
 
-export type PosSettlementPayMode = 'CASH' | 'CARD' | 'DUE' | 'OTHER' | 'PART';
+export type PosSettlementPayMode = 'CASH' | 'UPI' | 'CARD' | 'DUE' | 'OTHER' | 'PART';
 export type PosSubmitAction =
   | 'SAVE'
   | 'SAVE_PRINT'
@@ -481,7 +481,7 @@ export function PosBillingScreen({
           </div>
 
           <div className="k-row" style={{ justifyContent: 'space-between', fontSize: 12, borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: 6 }}>
-            {(['CASH', 'CARD', 'DUE', 'OTHER', 'PART'] as PosSettlementPayMode[]).map((mode) => (
+            {(['CASH', 'UPI', 'CARD', 'DUE', 'OTHER', 'PART'] as PosSettlementPayMode[]).map((mode) => (
               <label key={mode} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
                 <input
                   type="radio"
@@ -489,7 +489,17 @@ export function PosBillingScreen({
                   checked={meta.payMode === mode}
                   onChange={() => onUpdateMeta({ payMode: mode })}
                 />
-                {mode === 'CASH' ? 'Cash' : mode === 'CARD' ? 'Card' : mode === 'DUE' ? 'Due' : mode === 'OTHER' ? 'Other' : 'Part'}
+                {mode === 'CASH'
+                  ? 'Cash'
+                  : mode === 'UPI'
+                  ? 'UPI'
+                  : mode === 'CARD'
+                  ? 'Card'
+                  : mode === 'DUE'
+                  ? 'Due'
+                  : mode === 'OTHER'
+                  ? 'Other'
+                  : 'Part'}
               </label>
             ))}
           </div>

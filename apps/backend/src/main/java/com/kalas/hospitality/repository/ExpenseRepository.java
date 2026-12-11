@@ -7,4 +7,5 @@ import java.util.List;
 public interface ExpenseRepository extends MongoRepository<Expense, String> {
     List<Expense> findByTenantIdAndBranchIdOrderByIncurredAtDesc(String tenantId, String branchId);
     List<Expense> findByTenantIdOrderByIncurredAtDesc(String tenantId);
+    boolean existsByTenantIdAndReferenceId(String tenantId, String referenceId);
 }

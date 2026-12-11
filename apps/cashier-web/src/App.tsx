@@ -1,18 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Banknote,
+  BarChart3,
+  ChevronLeft,
+  ChevronRight,
   ClipboardList,
   Clock,
   FileText,
-  Grid2X2,
+  Flame,
   Lock,
   LogOut,
-  Menu,
   Plus,
   Power,
   RefreshCw,
   Search,
-  ShoppingBag,
+  User,
   Utensils,
 } from 'lucide-react';
 import './posStyles.css';
@@ -31,6 +33,7 @@ import type {
   DiningTableDto,
   FloorSectionDto,
   InvoiceDto,
+  KitchenTicketDto,
   MenuCategoryDto,
   MenuItemDto,
   OrderDto,
@@ -55,15 +58,19 @@ import { CashDrawerPage } from './pages/CashDrawerPage';
 import { ShiftControlPage } from './pages/ShiftControlPage';
 import { InvoicesRefundsPage } from './pages/InvoicesRefundsPage';
 import { SyncQueuePage } from './pages/SyncQueuePage';
+import { KitchenKotsPage } from './pages/KitchenKotsPage';
+import { DaySummaryPage } from './pages/DaySummaryPage';
 
 const POS_ROUTES = [
   'tables',
   'billing',
   'part-payment',
   'active',
+  'kots',
+  'reprints',
+  'day-summary',
   'drawer',
   'shift',
-  'reprints',
   'sync',
 ] as const;
 
@@ -95,7 +102,7 @@ export default function App() {
   const offline = useOfflineQueue('kalas:cashier:outbox', api);
 
   const [view, setView] = usePanelRoute(POS_ROUTES, 'tables');
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sidebarExpanded, setSidebarExpanded] = useState(false);
   const [billSearch, setBillSearch] = useState('');
   const [pwOpen, setPwOpen] = useState(false);
   const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
@@ -115,6 +122,8 @@ export default function App() {
   const [invoices, setInvoices] = useState<InvoiceDto[]>([]);
   const [payments, setPayments] = useState<PaymentDto[]>([]);
   const [shifts, setShifts] = useState<CashShiftDto[]>([]);
+  const [tickets, setTickets] = useState<KitchenTicketDto[]>([]);
+  const [kotLoadError, setKotLoadError] = useState<string | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusDto | null>(null);
   const [staffList, setStaffList] = useState<StaffMemberDto[]>([]);
 
@@ -125,7 +134,7 @@ export default function App() {
   const loadData = useCallback(async () => {
     if (!user || !activeBranchId) return;
     try {
-      const [cats, items, secs, tbls, ords, invs, pays, shs, sync] = await Promise.all([
+      const [cats, items, secs, tbls, ords, invs, pays, shs, sync, kts] = await Promise.all([
         api.get<MenuCategoryDto[]>('/api/v1/menu/categories'),
         api.get<MenuItemDto[]>('/api/v1/menu/items'),
         api.get<FloorSectionDto[]>(`/api/v1/tables/sections?branchId=${activeBranchId}`),
@@ -135,6 +144,15 @@ export default function App() {
         api.get<PaymentDto[]>(`/api/v1/payments?branchId=${activeBranchId}`),
         api.get<CashShiftDto[]>(`/api/v1/cash-shifts?branchId=${activeBranchId}`),
         api.get<SyncStatusDto>('/api/v1/pos/sync-status'),
+        api.get<KitchenTicketDto[]>(`/api/v1/kitchen/tickets?branchId=${activeBranchId}`)
+          .then((rows) => {
+            setKotLoadError(null);
+            return rows;
+          })
+          .catch((err) => {
+            setKotLoadError(err instanceof Error ? err.message : 'Unable to load kitchen tickets');
+            return [] as KitchenTicketDto[];
+          }),
       ]);
       setCategories(cats);
       setMenuItems(items);
@@ -145,13 +163,14 @@ export default function App() {
       setPayments(pays);
       setShifts(shs);
       setSyncStatus(sync);
+      setTickets(kts);
       if (user.permissions.includes('staff.read_branch') || user.permissions.includes('tables.assign')) {
         api.get<StaffMemberDto[]>(`/api/v1/staff?branchId=${activeBranchId}`).then(setStaffList).catch(() => {});
       }
-    } catch {
-      // keep cached state if offline
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to sync live POS data from server', 'error');
     }
-  }, [activeBranchId, api, user]);
+  }, [activeBranchId, api, pushToast, user]);
 
   useEffect(() => {
     void loadData();
@@ -337,6 +356,7 @@ export default function App() {
   };
 
   const mapPayModeToMethod = (mode: PosOrderMetaState['payMode']): PaymentMethod => {
+    if (mode === 'UPI') return 'UPI';
     if (mode === 'CARD') return 'CARD';
     if (mode === 'OTHER') return 'OTHER';
     if (mode === 'DUE') return 'DUE';
@@ -547,140 +567,229 @@ export default function App() {
 
   const holdOrders = orders.filter((o) => o.status === 'HOLD' || o.status === 'DRAFT');
   const activeOrdersList = orders.filter((o) => !['PAID', 'CANCELLED'].includes(o.status));
+  const readyKotsCount = tickets.filter((kt) => kt.status === 'READY').length;
+  const openKotsCount = tickets.filter((kt) => kt.status !== 'COMPLETED').length;
+  const unpaidBillsCount = invoices.filter(
+    (i) => i.status !== 'PAID' && i.status !== 'REFUNDED' && i.status !== 'CREDITED' && i.totalMinor > i.paidMinor
+  ).length;
+
+  const navItems: Array<{ id: PosScreenView; label: string; icon: React.ReactNode; badge?: number }> = [
+    { id: 'tables', label: 'Table View', icon: <Utensils size={18} /> },
+    { id: 'active', label: 'Active & Hold Orders', icon: <ClipboardList size={18} />, badge: activeOrdersList.length },
+    { id: 'kots', label: 'Live Kitchen KOTs', icon: <Flame size={18} />, badge: openKotsCount },
+    { id: 'reprints', label: 'Bills, Dues & Refunds', icon: <FileText size={18} />, badge: unpaidBillsCount },
+    { id: 'day-summary', label: 'Day Summary (Z-Report)', icon: <BarChart3 size={18} /> },
+    { id: 'drawer', label: 'Cash Drawer', icon: <Banknote size={18} /> },
+    { id: 'shift', label: 'Shift Open / Close', icon: <Clock size={18} /> },
+    { id: 'sync', label: 'Offline Sync Queue', icon: <RefreshCw size={18} />, badge: offline.queue.length },
+  ];
+
+  const activeNavLabel =
+    navItems.find((n) => n.id === view)?.label ??
+    (view === 'billing' ? 'POS Order & Billing' : view === 'part-payment' ? 'Split / Part Payment' : 'KalasPOS');
 
   return (
     <div className="pp-pos-shell">
-      <header className="pp-topbar no-print">
-        <div className="pp-topbar-left">
-          <button type="button" className="pp-icon-btn" title="Open POS Menu" onClick={() => setDrawerOpen(true)}>
-            <Menu size={20} />
-          </button>
-          <div className="pp-brand" style={{ cursor: 'pointer' }} onClick={() => setView('tables')}>
-            KalasPOS
-          </div>
-          <button
-            type="button"
-            className="pp-btn-red"
-            onClick={() => {
-              resetOrderDraft('DINE_IN', '');
-              setView('billing');
-            }}
-          >
-            <Plus size={14} /> New Order
-          </button>
-          <form className="pp-bill-search" onSubmit={handleBillSearch}>
-            <Search size={14} color="#9ca3af" style={{ marginRight: 5 }} />
-            <input
-              placeholder="Bill No (Enter)"
-              value={billSearch}
-              onChange={(e) => setBillSearch(e.target.value)}
-            />
-          </form>
-        </div>
-
-        <div className="pp-topbar-right">
-          {holdOrders.length > 0 && (
-            <button type="button" className="k-badge k-badge-warning" style={{ border: 'none', cursor: 'pointer' }} onClick={() => setView('active')}>
-              Hold Bills: {holdOrders.length}
+      {/* Persistent Collapsible Sidebar (Icons always visible + Expand button) */}
+      <aside className={`pp-sidebar no-print ${sidebarExpanded ? 'expanded' : ''}`}>
+        <div
+          className="pp-sidebar-head"
+          style={{ justifyContent: sidebarExpanded ? 'space-between' : 'center', padding: sidebarExpanded ? '0 12px' : 0 }}
+        >
+          {sidebarExpanded ? (
+            <>
+              <div style={{ minWidth: 0 }}>
+                <div className="pp-brand" style={{ fontSize: 16 }}>Kalas POS</div>
+                <div className="k-muted" style={{ fontSize: 11, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {activeBranch?.name ?? 'POS Counter'}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="pp-icon-btn"
+                style={{ width: 28, height: 28, flexShrink: 0 }}
+                title="Collapse Sidebar"
+                onClick={() => setSidebarExpanded(false)}
+              >
+                <ChevronLeft size={17} />
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              style={{
+                width: 34,
+                height: 34,
+                flexShrink: 0,
+                border: 'none',
+                borderRadius: 8,
+                background: '#d92b2b',
+                color: '#fff',
+                fontWeight: 800,
+                fontSize: 16,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+              }}
+              title="KalasPOS — Click to Expand Sidebar"
+              onClick={() => setSidebarExpanded(true)}
+            >
+              K
             </button>
           )}
-          <span className={`k-badge ${activeShift ? 'k-badge-success' : 'k-badge-warning'}`}>
-            {activeShift ? `Shift: ${formatMoneyMinor(activeShift.expectedCashMinor)}` : 'Shift Closed'}
-          </span>
-          <span className={`k-badge ${connected ? 'k-badge-success' : 'k-badge-neutral'}`}>
-            {connected ? 'Live' : 'Offline'}
-          </span>
-
-          <button type="button" className={`pp-icon-btn ${view === 'tables' ? 'active' : ''}`} title="Table View" onClick={() => setView('tables')}>
-            <Grid2X2 size={18} />
-          </button>
-          <button type="button" className={`pp-icon-btn ${view === 'active' ? 'active' : ''}`} title="Active & Hold Orders" onClick={() => setView('active')}>
-            <ClipboardList size={18} />
-          </button>
-          <button type="button" className={`pp-icon-btn ${view === 'drawer' ? 'active' : ''}`} title="Cash Drawer" onClick={() => setView('drawer')}>
-            <Banknote size={18} />
-          </button>
-          <button type="button" className={`pp-icon-btn ${view === 'reprints' ? 'active' : ''}`} title="Bills & Reprints" onClick={() => setView('reprints')}>
-            <FileText size={18} />
-          </button>
-          <button type="button" className={`pp-icon-btn ${view === 'shift' ? 'active' : ''}`} title="Shift Open / Close" onClick={() => setView('shift')}>
-            <Clock size={18} />
-          </button>
-          <button type="button" className={`pp-icon-btn ${view === 'sync' ? 'active' : ''}`} title="Sync & Offline Queue" onClick={() => setView('sync')}>
-            <RefreshCw size={17} />
-          </button>
-          <button type="button" className="pp-icon-btn" title="Change Password" onClick={() => setPwOpen(true)}>
-            <Lock size={16} />
-          </button>
-          <button type="button" className="pp-icon-btn" title="Sign Out" onClick={() => void logout()}>
-            <Power size={18} color="#dc2626" />
-          </button>
         </div>
-      </header>
 
-      {drawerOpen && (
-        <div className="pp-drawer-backdrop no-print" onClick={() => setDrawerOpen(false)}>
-          <div className="pp-drawer" onClick={(e) => e.stopPropagation()}>
-            <div style={{ padding: '6px 8px 14px', borderBottom: '1px solid rgba(255,255,255,0.1)', marginBottom: 10 }}>
-              <div style={{ fontWeight: 800, fontSize: 16, color: '#fff' }}>Kalas POS</div>
-              <div style={{ fontSize: 12, color: '#9ca3af' }}>{user.fullName} · {activeBranch?.name ?? ''}</div>
-              {branches.length > 1 && (
-                <select
-                  className="k-select"
-                  style={{ marginTop: 10, background: '#111827', color: '#fff', borderColor: '#374151' }}
-                  value={activeBranchId}
-                  onChange={(e) => setActiveBranchId(e.target.value)}
-                >
-                  {branches.map((b) => <option key={b.id} value={b.id}>{b.name} ({b.code})</option>)}
-                </select>
-              )}
-            </div>
+        {sidebarExpanded && branches.length > 1 && (
+          <div style={{ padding: '8px 10px', borderBottom: '1px solid #e5e7eb' }}>
+            <select
+              className="k-select"
+              style={{ fontSize: 12.5, padding: '5px 8px' }}
+              value={activeBranchId}
+              onChange={(e) => setActiveBranchId(e.target.value)}
+            >
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name} ({b.code})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
-            {[
-              { id: 'tables', label: 'Table View', icon: <Utensils size={16} /> },
-              { id: 'billing', label: 'New Order / Billing', icon: <ShoppingBag size={16} /> },
-              { id: 'active', label: `Active & Hold Orders (${activeOrdersList.length})`, icon: <ClipboardList size={16} /> },
-              { id: 'drawer', label: 'Cash Drawer', icon: <Banknote size={16} /> },
-              { id: 'shift', label: 'Shift Open / Close', icon: <Clock size={16} /> },
-              { id: 'reprints', label: 'Invoices & Refunds', icon: <FileText size={16} /> },
-              { id: 'sync', label: `Offline Queue (${offline.queue.length})`, icon: <RefreshCw size={16} /> },
-            ].map((item) => (
+        <nav className="pp-sidebar-nav">
+          {navItems.map((item) => {
+            const count = item.badge ?? 0;
+            return (
               <button
                 key={item.id}
                 type="button"
-                className={`k-nav-item ${view === item.id ? 'active' : ''}`}
-                onClick={() => {
-                  setView(item.id as PosScreenView);
-                  setDrawerOpen(false);
-                }}
+                className={`pp-snav-item ${view === item.id ? 'active' : ''}`}
+                title={!sidebarExpanded ? (count > 0 ? `${item.label} (${count})` : item.label) : undefined}
+                onClick={() => setView(item.id)}
               >
                 {item.icon}
-                <span>{item.label}</span>
+                {sidebarExpanded ? (
+                  <>
+                    <span>{item.label}</span>
+                    {count > 0 && <span className="pp-snav-badge">{count}</span>}
+                  </>
+                ) : (
+                  count > 0 && <span className="pp-snav-dot">{count > 99 ? '99+' : count}</span>
+                )}
               </button>
-            ))}
+            );
+          })}
+        </nav>
 
+        <div className="pp-sidebar-foot">
+          {sidebarExpanded ? (
+            <>
+              <div style={{ padding: '4px 6px', fontSize: 12 }}>
+                <div style={{ fontWeight: 700, color: '#111827' }}>{user.fullName}</div>
+                <div className="k-muted" style={{ fontSize: 11 }}>{user.activeRole}</div>
+              </div>
+              <button type="button" className="pp-btn-outline" style={{ width: '100%', justifyContent: 'center', fontSize: 12 }} onClick={() => setPwOpen(true)}>
+                <Lock size={13} /> Change Password
+              </button>
+              <button type="button" className="pp-btn-red" style={{ width: '100%', justifyContent: 'center', fontSize: 12 }} onClick={() => void logout()}>
+                <LogOut size={13} /> Sign Out
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" className="pp-icon-btn" style={{ width: '100%' }} title={`Expand Sidebar (${user.fullName})`} onClick={() => setSidebarExpanded(true)}>
+                <ChevronRight size={17} />
+              </button>
+              <button type="button" className="pp-icon-btn" style={{ width: '100%' }} title="Change Password" onClick={() => setPwOpen(true)}>
+                <Lock size={16} />
+              </button>
+              <button type="button" className="pp-icon-btn" style={{ width: '100%', color: '#dc2626' }} title="Sign Out" onClick={() => void logout()}>
+                <LogOut size={16} />
+              </button>
+            </>
+          )}
+        </div>
+      </aside>
+
+      <div className="pp-main-col">
+        <header className="pp-topbar no-print">
+          <div className="pp-topbar-left">
             <button
               type="button"
-              onClick={() => {
-                setDrawerOpen(false);
-                setPwOpen(true);
-              }}
-              className="pp-btn-outline"
-              style={{ marginTop: 'auto', marginBottom: 8, justifyContent: 'center', width: '100%' }}
+              className="pp-icon-btn"
+              title={sidebarExpanded ? 'Collapse Sidebar' : 'Expand Sidebar'}
+              onClick={() => setSidebarExpanded((v) => !v)}
             >
-              <Lock size={15} /> Change Password
+              {sidebarExpanded ? <ChevronLeft size={18} /> : <ChevronRight size={18} />}
             </button>
+            <div className="pp-brand" style={{ cursor: 'pointer', fontSize: 18 }} onClick={() => setView('tables')}>
+              KalasPOS
+            </div>
+            <span className="k-badge k-badge-neutral" style={{ fontSize: 12 }}>
+              {activeNavLabel}
+            </span>
+            <span className="k-muted" style={{ fontSize: 12 }}>
+              {activeBranch?.name ?? ''}
+            </span>
             <button
               type="button"
-              onClick={() => void logout()}
               className="pp-btn-red"
-              style={{ justifyContent: 'center' }}
+              style={{ padding: '6px 12px' }}
+              onClick={() => {
+                resetOrderDraft('DINE_IN', '');
+                setView('tables');
+              }}
             >
-              <LogOut size={15} /> Sign Out
+              <Plus size={14} /> New Order
+            </button>
+            <form className="pp-bill-search" style={{ width: 205 }} onSubmit={handleBillSearch}>
+              <Search size={14} color="#9ca3af" style={{ marginRight: 5 }} />
+              <input
+                placeholder="Bill # / Order # / Table (Enter)"
+                value={billSearch}
+                onChange={(e) => setBillSearch(e.target.value)}
+              />
+            </form>
+          </div>
+
+          <div className="pp-topbar-right">
+            {holdOrders.length > 0 && (
+              <button type="button" className="k-badge k-badge-warning" style={{ border: 'none', cursor: 'pointer' }} onClick={() => setView('active')}>
+                Hold Bills: {holdOrders.length}
+              </button>
+            )}
+            {readyKotsCount > 0 && (
+              <button type="button" className="k-badge k-badge-success" style={{ border: 'none', cursor: 'pointer' }} onClick={() => setView('kots')}>
+                Ready KOTs: {readyKotsCount}
+              </button>
+            )}
+            <button
+              type="button"
+              className={`k-badge ${activeShift ? 'k-badge-success' : 'k-badge-warning'}`}
+              style={{ border: 'none', cursor: 'pointer' }}
+              title="Open Cash Shift Controls"
+              onClick={() => setView('shift')}
+            >
+              {activeShift ? `Shift: ${formatMoneyMinor(activeShift.expectedCashMinor)}` : 'Shift Closed · Open'}
+            </button>
+            <span className={`k-badge ${connected ? 'k-badge-success' : 'k-badge-neutral'}`}>
+              {connected ? 'Live Sync' : 'Offline'}
+            </span>
+            <button type="button" className="pp-icon-btn" title="Refresh POS Data" onClick={() => void loadData()}>
+              <RefreshCw size={16} />
+            </button>
+            <span className="k-badge k-badge-neutral" title={user.email}>
+              <User size={12} /> {user.fullName}
+            </span>
+            <button type="button" className="pp-icon-btn" title="Change Password" onClick={() => setPwOpen(true)}>
+              <Lock size={15} />
+            </button>
+            <button type="button" className="pp-icon-btn" title="Sign Out" onClick={() => void logout()}>
+              <Power size={17} color="#dc2626" />
             </button>
           </div>
-        </div>
-      )}
+        </header>
 
       {view === 'tables' && (
         <TableViewPage
@@ -802,8 +911,10 @@ export default function App() {
       {view === 'active' && (
         <ActiveOrdersPage
           api={api}
+          orders={orders}
           activeOrdersList={activeOrdersList}
           invoices={invoices}
+          tables={tables}
           onOpenOrder={(o) => loadOrderIntoBilling(o)}
           onOpenSplitPayment={(inv) => {
             setSelectedInvoice(inv);
@@ -812,6 +923,27 @@ export default function App() {
           onPrintTarget={setPrintTarget}
           onReload={loadData}
           pushToast={pushToast}
+        />
+      )}
+
+      {view === 'kots' && (
+        <KitchenKotsPage
+          tickets={tickets}
+          orders={orders}
+          kotError={kotLoadError}
+          onOpenOrder={(o) => loadOrderIntoBilling(o)}
+          onRefresh={loadData}
+        />
+      )}
+
+      {view === 'day-summary' && (
+        <DaySummaryPage
+          branchName={activeBranch?.name ?? 'Branch'}
+          cashierName={user.fullName}
+          orders={orders}
+          invoices={invoices}
+          payments={payments}
+          activeShift={activeShift}
         />
       )}
 
@@ -933,7 +1065,7 @@ export default function App() {
               onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })}
             />
           </div>
-          <div className="k-row" style={{ justifyContent: 'flex-end' }}>
+            <div className="k-row" style={{ justifyContent: 'flex-end' }}>
             <button type="button" className="k-btn" onClick={() => setPwOpen(false)}>Cancel</button>
             <button type="submit" className="k-btn k-btn-primary" disabled={pwSaving}>
               {pwSaving ? 'Updating...' : 'Update Password'}
@@ -941,6 +1073,7 @@ export default function App() {
           </div>
         </form>
       </Modal>
+      </div>
     </div>
   );
 }

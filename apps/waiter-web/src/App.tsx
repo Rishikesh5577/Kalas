@@ -47,7 +47,7 @@ type WaiterRoute = (typeof ROUTES)[number];
 
 const NAV: { id: WaiterRoute; label: string; icon: React.ReactNode }[] = [
   { id: 'my-tables', label: 'My Tables', icon: <Utensils size={16} /> },
-  { id: 'floor', label: 'Floor Plan', icon: <Grid size={16} /> },
+  { id: 'floor', label: 'Areas & Tables', icon: <Grid size={16} /> },
   { id: 'new-order', label: 'New Order', icon: <PlusCircle size={16} /> },
   { id: 'active', label: 'Active Orders', icon: <ClipboardList size={16} /> },
   { id: 'kitchen', label: 'Kitchen Status', icon: <Flame size={16} /> },
@@ -98,20 +98,13 @@ export default function App() {
       setCategories(cats);
       setMenuItems(items);
       setOrders(ords);
-      localStorage.setItem('kalas:waiter:cachedMenu', JSON.stringify(items));
-      localStorage.setItem('kalas:waiter:cachedTables', JSON.stringify(tbls));
+      localStorage.removeItem('kalas:waiter:cachedMenu');
+      localStorage.removeItem('kalas:waiter:cachedTables');
       if (!selectedTableId && tbls.length > 0) setSelectedTableId(tbls[0].id);
-    } catch {
-      try {
-        const cm = localStorage.getItem('kalas:waiter:cachedMenu');
-        const ct = localStorage.getItem('kalas:waiter:cachedTables');
-        if (cm) setMenuItems(JSON.parse(cm) as MenuItemDto[]);
-        if (ct) setTables(JSON.parse(ct) as DiningTableDto[]);
-      } catch {
-        // ignore
-      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to reach live backend database', 'error');
     }
-  }, [activeBranchId, api, selectedTableId, user]);
+  }, [activeBranchId, api, pushToast, selectedTableId, user]);
 
   useEffect(() => {
     void loadData();

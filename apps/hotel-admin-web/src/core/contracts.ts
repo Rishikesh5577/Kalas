@@ -598,7 +598,38 @@ export interface ExpenseDto {
   amountMinor: number;
   currency: string;
   recordedBy: string;
+  referenceId?: string;
   incurredAt: string;
+}
+
+export interface StockMovementDto {
+  id: string;
+  tenantId: string;
+  branchId: string;
+  ingredientId: string;
+  ingredientName: string;
+  movementType: 'OPENING_STOCK' | 'RECEIPT' | 'ORDER_DEDUCTION' | 'VOID_RESTORE' | 'WASTAGE' | 'ADJUSTMENT' | 'TRANSFER';
+  deltaQuantity: number;
+  unit: string;
+  referenceId?: string;
+  reason?: string;
+  recordedBy?: string;
+  createdAt: string;
+}
+
+export interface RecipeLineDto {
+  ingredientId: string;
+  ingredientName: string;
+  quantityPerServing: number;
+  unit: string;
+}
+
+export interface RecipeDto {
+  id: string;
+  tenantId: string;
+  menuItemId: string;
+  menuItemName: string;
+  lines: RecipeLineDto[];
 }
 
 export interface CustomerProfileDto {

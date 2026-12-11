@@ -5,6 +5,7 @@ import com.kalas.hospitality.domain.*;
 import com.kalas.hospitality.repository.*;
 import com.kalas.hospitality.security.PermissionCatalog;
 import com.kalas.hospitality.security.TenantPrincipal;
+import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -29,6 +30,7 @@ public class PlatformService {
     private final PasswordEncoder passwordEncoder;
     private final RefreshSessionRepository sessionRepo;
     private final AuditService auditService;
+    private final MongoTemplate mongoTemplate;
 
     public PlatformService(
             TenantRepository tenantRepo,
@@ -45,7 +47,8 @@ public class PlatformService {
             HotelSettingsRepository hotelRepo,
             PasswordEncoder passwordEncoder,
             RefreshSessionRepository sessionRepo,
-            AuditService auditService) {
+            AuditService auditService,
+            MongoTemplate mongoTemplate) {
         this.tenantRepo = tenantRepo;
         this.planRepo = planRepo;
         this.subscriptionRepo = subscriptionRepo;
@@ -61,6 +64,7 @@ public class PlatformService {
         this.passwordEncoder = passwordEncoder;
         this.sessionRepo = sessionRepo;
         this.auditService = auditService;
+        this.mongoTemplate = mongoTemplate;
     }
 
     public Map<String, Object> overview() {
@@ -99,9 +103,18 @@ public class PlatformService {
         result.put("finalizedRevenueMinor", finalizedRevenue);
         result.put("failedPaymentsCount", failedPayments);
         result.put("openSupportTickets", openTickets);
-        result.put("serviceHealthStatus", "HEALTHY");
+        result.put("serviceHealthStatus", isMongoConnected() ? "HEALTHY" : "DEGRADED");
         result.put("currency", "INR");
         return result;
+    }
+
+    private boolean isMongoConnected() {
+        try {
+            mongoTemplate.executeCommand("{ ping: 1 }");
+            return true;
+        } catch (Exception ex) {
+            return false;
+        }
     }
 
     public List<Map<String, Object>> listTenants(String status, String category, String region) {
@@ -563,16 +576,20 @@ public class PlatformService {
     }
 
     public Map<String, Object> systemHealth(OutboxEventRepository outboxRepo, SyncCursorRepository cursorRepo) {
+        boolean dbUp = isMongoConnected();
         long pending = outboxRepo.countBySyncStatus("PENDING");
         long failed = outboxRepo.countBySyncStatus("FAILED");
+        long totalOutbox = outboxRepo.count();
+        double errorRate = totalOutbox > 0 ? Math.round((failed * 10000.0) / totalOutbox) / 100.0 : 0.0;
+        double availability = dbUp ? Math.max(0.0, Math.round((100.0 - errorRate) * 100.0) / 100.0) : 0.0;
         return Map.of(
-                "status", "UP",
-                "apiAvailabilityPercent", 99.98,
-                "databaseStatus", "CONNECTED",
+                "status", dbUp ? "UP" : "DEGRADED",
+                "apiAvailabilityPercent", availability,
+                "databaseStatus", dbUp ? "CONNECTED" : "DISCONNECTED",
                 "pendingOutboxEvents", pending,
                 "failedOutboxEvents", failed,
                 "activeSyncCursors", cursorRepo.count(),
-                "errorRatePercent", 0.02,
+                "errorRatePercent", errorRate,
                 "checkedAt", Instant.now().toString()
         );
     }

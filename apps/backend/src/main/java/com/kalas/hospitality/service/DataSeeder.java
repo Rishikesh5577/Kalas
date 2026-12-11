@@ -3,21 +3,32 @@ package com.kalas.hospitality.service;
 import com.kalas.hospitality.domain.*;
 import com.kalas.hospitality.repository.*;
 import com.kalas.hospitality.security.PermissionCatalog;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.boot.SpringApplication;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 @Component
 public class DataSeeder implements CommandLineRunner {
+    private static final Logger log = LoggerFactory.getLogger(DataSeeder.class);
+
     private final boolean seedEnabled;
+    private final boolean seedOnlyAndExit;
+    private final ConfigurableApplicationContext appContext;
     private final UserAccountRepository userRepo;
     private final MembershipRepository membershipRepo;
     private final TenantRepository tenantRepo;
@@ -45,10 +56,17 @@ public class DataSeeder implements CommandLineRunner {
     private final CustomerProfileRepository customerRepo;
     private final FeedbackRecordRepository feedbackRepo;
     private final ApprovalRequestRepository approvalRepo;
+    private final InvoiceRepository invoiceRepo;
+    private final PaymentRepository paymentRepo;
+    private final StockMovementRepository stockMovementRepo;
+    private final AuditLogRepository auditLogRepo;
+    private final SyncCursorRepository syncCursorRepo;
     private final PasswordEncoder passwordEncoder;
 
     public DataSeeder(
             @Value("${app.seed.enabled:true}") boolean seedEnabled,
+            @Value("${app.seed-only-and-exit:false}") boolean seedOnlyAndExit,
+            ConfigurableApplicationContext appContext,
             UserAccountRepository userRepo,
             MembershipRepository membershipRepo,
             TenantRepository tenantRepo,
@@ -76,8 +94,15 @@ public class DataSeeder implements CommandLineRunner {
             CustomerProfileRepository customerRepo,
             FeedbackRecordRepository feedbackRepo,
             ApprovalRequestRepository approvalRepo,
+            InvoiceRepository invoiceRepo,
+            PaymentRepository paymentRepo,
+            StockMovementRepository stockMovementRepo,
+            AuditLogRepository auditLogRepo,
+            SyncCursorRepository syncCursorRepo,
             PasswordEncoder passwordEncoder) {
         this.seedEnabled = seedEnabled;
+        this.seedOnlyAndExit = seedOnlyAndExit;
+        this.appContext = appContext;
         this.userRepo = userRepo;
         this.membershipRepo = membershipRepo;
         this.tenantRepo = tenantRepo;
@@ -105,6 +130,11 @@ public class DataSeeder implements CommandLineRunner {
         this.customerRepo = customerRepo;
         this.feedbackRepo = feedbackRepo;
         this.approvalRepo = approvalRepo;
+        this.invoiceRepo = invoiceRepo;
+        this.paymentRepo = paymentRepo;
+        this.stockMovementRepo = stockMovementRepo;
+        this.auditLogRepo = auditLogRepo;
+        this.syncCursorRepo = syncCursorRepo;
         this.passwordEncoder = passwordEncoder;
     }
 
@@ -114,10 +144,28 @@ public class DataSeeder implements CommandLineRunner {
 
     @Override
     public void run(String... args) {
-        if (!seedEnabled || userRepo.count() > 0) {
+        if (!seedEnabled) {
             return;
         }
+        if (userRepo.count() == 0) {
+            seedInitialDataset();
+        }
+        syncRoleDefaultPermissions();
+        ensureExtraDemoKots();
+        ensureFullOperationalSeed();
+        log.info(
+                "DATABASE_SEED_READY tenants={} branches={} users={} menuItems={} orders={} kitchenTickets={} invoices={} payments={} expenses={} stockMovements={} auditLogs={}",
+                tenantRepo.count(), branchRepo.count(), userRepo.count(), menuItemRepo.count(),
+                orderRepo.count(), kdsRepo.count(), invoiceRepo.count(), paymentRepo.count(),
+                expenseRepo.count(), stockMovementRepo.count(), auditLogRepo.count()
+        );
+        if (seedOnlyAndExit) {
+            int code = SpringApplication.exit(appContext, () -> 0);
+            System.exit(code);
+        }
+    }
 
+    private void seedInitialDataset() {
         String defaultHash = passwordEncoder.encode("Password123!");
 
         // 1. Subscription Plans
@@ -607,6 +655,674 @@ public class DataSeeder implements CommandLineRunner {
         app1.setRequestedBy(waiter1.getId());
         app1.setRequestedByName(waiter1.getFullName());
         approvalRepo.save(app1);
+    }
+
+    /**
+     * Ensures pre-existing memberships in local MongoDB receive newly added default permissions
+     * (e.g., CASHIER kitchen tracker read access) without overwriting custom permissions.
+     */
+    private void syncRoleDefaultPermissions() {
+        List<Membership> allMemberships = membershipRepo.findAll();
+        for (Membership m : allMemberships) {
+            List<String> defaults = PermissionCatalog.defaultPermissionsForRole(m.getRole());
+            if (defaults.isEmpty()) {
+                continue;
+            }
+            Set<String> merged = new LinkedHashSet<>(m.getPermissions() != null ? m.getPermissions() : List.of());
+            int before = merged.size();
+            merged.addAll(defaults);
+            if (merged.size() > before) {
+                m.setPermissions(new ArrayList<>(merged));
+                membershipRepo.save(m);
+            }
+        }
+    }
+
+    /**
+     * Seeds realistic multi-station & multi-channel KOT tickets idempotently without modifying Table T2
+     * (reserved as AVAILABLE for integration tests).
+     */
+    private void ensureExtraDemoKots() {
+        String tenantId = id("tenant-saffron");
+        String branchId = id("branch-ind");
+        if (!branchRepo.existsById(branchId)) {
+            return;
+        }
+        if (orderRepo.existsById(id("order-demo-102")) && kdsRepo.existsById(id("kot-demo-101"))) {
+            return;
+        }
+
+        Set<String> existingOrderNums = new LinkedHashSet<>();
+        for (Order existing : orderRepo.findByTenantIdAndBranchIdOrderByCreatedAtDesc(tenantId, branchId)) {
+            existingOrderNums.add(existing.getOrderNumber());
+        }
+
+        String actorId = userRepo.findById(id("user-cashier1")).map(UserAccount::getId).orElse(id("user-cashier1"));
+        String actorName = userRepo.findById(id("user-cashier1")).map(UserAccount::getFullName).orElse("Priya Sharma");
+        String waiterId = userRepo.findById(id("user-waiter1")).map(UserAccount::getId).orElse(id("user-waiter1"));
+        String waiterName = userRepo.findById(id("user-waiter1")).map(UserAccount::getFullName).orElse("Arjun Verma");
+        Instant now = Instant.now();
+
+        // 1. Add missing BEVERAGES ticket for seeded order-1 (IND-0001 on Table T1)
+        if (!kdsRepo.existsById(id("kot-demo-101")) && orderRepo.existsById(id("order-1"))) {
+            kdsRepo.save(createDemoTicket(
+                    "kot-demo-101", tenantId, branchId, id("order-1"), "IND-0001", "KOT-0101",
+                    "T1", "DINE_IN", "BEVERAGES", "READY", "NORMAL", 5,
+                    now.minus(9, ChronoUnit.MINUTES), now.minus(8, ChronoUnit.MINUTES), now.minus(2, ChronoUnit.MINUTES),
+                    List.of(createTicketItem(id("line-2"), id("item-lassi"), "Saffron Pistachio Lassi", null, 2,
+                            List.of("Less Sugar"), "Serve chilled", "READY"))
+            ));
+        }
+
+        // 2. Takeaway Ready Order (IND-0102) -> Ready at Pass across MAIN_KITCHEN & DESSERTS
+        if (!orderRepo.existsById(id("order-demo-102")) && !existingOrderNums.contains("IND-0102")) {
+            Order.OrderItemSnapshot dalSnap = createOrderItem(
+                    "line-demo-102a", id("item-dal"), "24-Hour Dal Makhani", null, 1, 38000, "MAIN_KITCHEN", "READY",
+                    List.of(new Order.ModifierSnapshot("mod-butter", "Extra White Butter", 3500)), "Medium spice", 500);
+            Order.OrderItemSnapshot naanSnap = createOrderItem(
+                    "line-demo-102b", id("item-naan"), "Truffle Garlic Naan", null, 2, 11000, "TANDOOR", "READY",
+                    List.of(), null, 500);
+            Order.OrderItemSnapshot jamunSnap = createOrderItem(
+                    "line-demo-102c", id("item-jamun"), "Warm Gulab Jamun Tart", null, 1, 22000, "DESSERTS", "READY",
+                    List.of(new Order.ModifierSnapshot("mod-icecream", "Vanilla Scoop", 5500)), "Pack rabri separately", 500);
+
+            Order o2 = createDemoOrder(
+                    "order-demo-102", tenantId, branchId, "IND-0102", "TAKEAWAY",
+                    "Vikram Mehta", "+91-9845099887", null, "READY", 2,
+                    List.of(dalSnap, naanSnap, jamunSnap),
+                    createOrderTotals(91000, 0, 4550, 95550),
+                    actorId, actorName, null, null, now.minus(14, ChronoUnit.MINUTES)
+            );
+            orderRepo.save(o2);
+
+            kdsRepo.save(createDemoTicket(
+                    "kot-demo-102", tenantId, branchId, o2.getId(), o2.getOrderNumber(), "KOT-0102",
+                    null, "TAKEAWAY", "MAIN_KITCHEN", "READY", "NORMAL", 12,
+                    now.minus(13, ChronoUnit.MINUTES), now.minus(11, ChronoUnit.MINUTES), now.minus(2, ChronoUnit.MINUTES),
+                    List.of(createTicketItem(dalSnap.getLineId(), dalSnap.getMenuItemId(), dalSnap.getNameSnapshot(), null, 1,
+                            List.of("Extra White Butter"), "Medium spice", "READY"))
+            ));
+            kdsRepo.save(createDemoTicket(
+                    "kot-demo-103", tenantId, branchId, o2.getId(), o2.getOrderNumber(), "KOT-0103",
+                    null, "TAKEAWAY", "DESSERTS", "READY", "NORMAL", 8,
+                    now.minus(12, ChronoUnit.MINUTES), now.minus(9, ChronoUnit.MINUTES), now.minus(1, ChronoUnit.MINUTES),
+                    List.of(createTicketItem(jamunSnap.getLineId(), jamunSnap.getMenuItemId(), jamunSnap.getNameSnapshot(), null, 1,
+                            List.of("Vanilla Scoop"), "Pack rabri separately", "READY"))
+            ));
+        }
+
+        // 3. Delivery Active Order (IND-0103) -> One RUSH Delayed Tandoor KOT + One HIGH Pending Main Kitchen KOT
+        if (!orderRepo.existsById(id("order-demo-103")) && !existingOrderNums.contains("IND-0103")) {
+            Order.OrderItemSnapshot paneerPlatter = createOrderItem(
+                    "line-demo-103a", id("item-paneer"), "Smoked Paneer Tikka", "Platter (10 pcs)", 1, 52000, "TANDOOR", "IN_PROGRESS",
+                    List.of(new Order.ModifierSnapshot("mod-mint", "Extra Mint Chutney", 2500)), "Less oil, extra char", 500);
+            Order.OrderItemSnapshot biryaniSnap = createOrderItem(
+                    "line-demo-103b", id("item-biryani"), "Awadhi Dum Biryani", "Gosht Mutton", 2, 60000, "MAIN_KITCHEN", "PENDING",
+                    List.of(new Order.ModifierSnapshot("mod-raita", "Burani Raita", 4000)), "Extra mirchi ka salan on side", 500);
+
+            Order o3 = createDemoOrder(
+                    "order-demo-103", tenantId, branchId, "IND-0103", "DELIVERY",
+                    "Neha Kapoor", "+91-9900112233", "12th Main, HAL 2nd Stage, Indiranagar", "IN_KITCHEN", 2,
+                    List.of(paneerPlatter, biryaniSnap),
+                    createOrderTotals(182500, 0, 9125, 191625),
+                    actorId, actorName, waiterId, waiterName, now.minus(19, ChronoUnit.MINUTES)
+            );
+            orderRepo.save(o3);
+
+            kdsRepo.save(createDemoTicket(
+                    "kot-demo-104", tenantId, branchId, o3.getId(), o3.getOrderNumber(), "KOT-0104",
+                    null, "DELIVERY", "TANDOOR", "IN_PROGRESS", "RUSH", 14,
+                    now.minus(19, ChronoUnit.MINUTES), now.minus(16, ChronoUnit.MINUTES), null,
+                    List.of(createTicketItem(paneerPlatter.getLineId(), paneerPlatter.getMenuItemId(), paneerPlatter.getNameSnapshot(),
+                            "Platter (10 pcs)", 1, List.of("Extra Mint Chutney"), "Less oil, extra char", "IN_PROGRESS"))
+            ));
+            kdsRepo.save(createDemoTicket(
+                    "kot-demo-105", tenantId, branchId, o3.getId(), o3.getOrderNumber(), "KOT-0105",
+                    null, "DELIVERY", "MAIN_KITCHEN", "PENDING", "HIGH", 18,
+                    now.minus(4, ChronoUnit.MINUTES), null, null,
+                    List.of(createTicketItem(biryaniSnap.getLineId(), biryaniSnap.getMenuItemId(), biryaniSnap.getNameSnapshot(),
+                            "Gosht Mutton", 2, List.of("Burani Raita"), "Extra mirchi ka salan on side", "PENDING"))
+            ));
+        }
+
+        // 4. Online Pickup Active Order (IND-0104) -> Pending Pizza + Cooking Beverages
+        if (!orderRepo.existsById(id("order-demo-104")) && !existingOrderNums.contains("IND-0104")) {
+            Order.OrderItemSnapshot pizzaSnap = createOrderItem(
+                    "line-demo-104a", id("item-pizza-mfh"), "Mexican Farm House", "Medium", 1, 41000, "MAIN_KITCHEN", "PENDING",
+                    List.of(new Order.ModifierSnapshot("opt-ech", "Extra Cheese", 5000)), "Crispy crust, cut into 8 slices", 500);
+            Order.OrderItemSnapshot coolerSnap = createOrderItem(
+                    "line-demo-104b", id("item-fizz"), "Kokum & Mint Cooler", null, 2, 14000, "BEVERAGES", "IN_PROGRESS",
+                    List.of(), "Crushed ice", 500);
+
+            Order o4 = createDemoOrder(
+                    "order-demo-104", tenantId, branchId, "IND-0104", "ONLINE_PICKUP",
+                    "Arjun Menon", "+91-9741008822", null, "IN_KITCHEN", 2,
+                    List.of(pizzaSnap, coolerSnap),
+                    createOrderTotals(74000, 0, 3700, 77700),
+                    actorId, actorName, null, null, now.minus(3, ChronoUnit.MINUTES)
+            );
+            orderRepo.save(o4);
+
+            kdsRepo.save(createDemoTicket(
+                    "kot-demo-106", tenantId, branchId, o4.getId(), o4.getOrderNumber(), "KOT-0106",
+                    null, "ONLINE_PICKUP", "MAIN_KITCHEN", "PENDING", "NORMAL", 15,
+                    now.minus(3, ChronoUnit.MINUTES), null, null,
+                    List.of(createTicketItem(pizzaSnap.getLineId(), pizzaSnap.getMenuItemId(), pizzaSnap.getNameSnapshot(),
+                            "Medium", 1, List.of("Extra Cheese", "Jalapeno", "Onion"), "Crispy crust, cut into 8 slices", "PENDING"))
+            ));
+            kdsRepo.save(createDemoTicket(
+                    "kot-demo-107", tenantId, branchId, o4.getId(), o4.getOrderNumber(), "KOT-0107",
+                    null, "ONLINE_PICKUP", "BEVERAGES", "IN_PROGRESS", "NORMAL", 5,
+                    now.minus(2, ChronoUnit.MINUTES), now.minus(1, ChronoUnit.MINUTES), null,
+                    List.of(createTicketItem(coolerSnap.getLineId(), coolerSnap.getMenuItemId(), coolerSnap.getNameSnapshot(),
+                            null, 2, List.of(), "Crushed ice", "IN_PROGRESS"))
+            ));
+        }
+
+        // 5. Historical Completed Takeaway KOT (IND-0105) -> Shown under Completed / History tab
+        if (!orderRepo.existsById(id("order-demo-105")) && !existingOrderNums.contains("IND-0105")) {
+            Order.OrderItemSnapshot naanServed = createOrderItem(
+                    "line-demo-105a", id("item-naan"), "Truffle Garlic Naan", null, 3, 11000, "TANDOOR", "READY",
+                    List.of(), null, 500);
+            Order o5 = createDemoOrder(
+                    "order-demo-105", tenantId, branchId, "IND-0105", "TAKEAWAY",
+                    "Ritu Verma", "+91-9886011220", null, "SERVED", 1,
+                    List.of(naanServed),
+                    createOrderTotals(33000, 0, 1650, 34650),
+                    actorId, actorName, null, null, now.minus(28, ChronoUnit.MINUTES)
+            );
+            orderRepo.save(o5);
+
+            kdsRepo.save(createDemoTicket(
+                    "kot-demo-108", tenantId, branchId, o5.getId(), o5.getOrderNumber(), "KOT-0108",
+                    null, "TAKEAWAY", "TANDOOR", "COMPLETED", "NORMAL", 10,
+                    now.minus(28, ChronoUnit.MINUTES), now.minus(26, ChronoUnit.MINUTES), now.minus(19, ChronoUnit.MINUTES),
+                    List.of(createTicketItem(naanServed.getLineId(), naanServed.getMenuItemId(), naanServed.getNameSnapshot(),
+                            null, 3, List.of(), null, "READY"))
+            ));
+        }
+    }
+
+    /**
+     * Seeds settled orders, immutable invoices, multi-method payments, stock ledger movements,
+     * supplier POs, expenses, audit trail entries, and sync cursor telemetry idempotently into Atlas.
+     */
+    private void ensureFullOperationalSeed() {
+        String tenantId = id("tenant-saffron");
+        String branchId = id("branch-ind");
+        if (!branchRepo.existsById(branchId)) {
+            return;
+        }
+        Instant now = Instant.now();
+
+        Set<String> existingOrderNums = new LinkedHashSet<>();
+        for (Order existing : orderRepo.findByTenantIdAndBranchIdOrderByCreatedAtDesc(tenantId, branchId)) {
+            existingOrderNums.add(existing.getOrderNumber());
+        }
+        Set<String> existingInvNums = new LinkedHashSet<>();
+        for (Invoice inv : invoiceRepo.findByTenantIdAndBranchIdOrderByIssuedAtDesc(tenantId, branchId)) {
+            existingInvNums.add(inv.getInvoiceNumber());
+        }
+
+        String cashierId = userRepo.findById(id("user-cashier1")).map(UserAccount::getId).orElse(id("user-cashier1"));
+        String cashierEmail = userRepo.findById(id("user-cashier1")).map(UserAccount::getEmailNormalized).orElse("cashier@saffron.io");
+        String cashierName = userRepo.findById(id("user-cashier1")).map(UserAccount::getFullName).orElse("Priya Sharma");
+        String waiterId = userRepo.findById(id("user-waiter1")).map(UserAccount::getId).orElse(id("user-waiter1"));
+        String waiterName = userRepo.findById(id("user-waiter1")).map(UserAccount::getFullName).orElse("Arjun Verma");
+        String managerEmail = userRepo.findById(id("user-manager1")).map(UserAccount::getEmailNormalized).orElse("manager@saffron.io");
+        String ownerEmail = userRepo.findById(id("user-owner1")).map(UserAccount::getEmailNormalized).orElse("owner@saffron.io");
+        String customerId = id("user-customer1");
+
+        // 1. Settled Dine-In / Loyalty Customer Order (IND-0106) + Paid Invoice + UPI Payment
+        if (!orderRepo.existsById(id("order-demo-106")) && !existingOrderNums.contains("IND-0106")) {
+            Order.OrderItemSnapshot i1 = createOrderItem(
+                    "line-demo-106a", id("item-paneer"), "Smoked Paneer Tikka", "Regular (6 pcs)", 2, 34000, "TANDOOR", "READY", List.of(), null, 500);
+            Order.OrderItemSnapshot i2 = createOrderItem(
+                    "line-demo-106b", id("item-dal"), "24-Hour Dal Makhani", null, 1, 38000, "MAIN_KITCHEN", "READY", List.of(), null, 500);
+            Order.OrderItemSnapshot i3 = createOrderItem(
+                    "line-demo-106c", id("item-naan"), "Truffle Garlic Naan", null, 2, 11000, "TANDOOR", "READY", List.of(), null, 500);
+            Order.OrderItemSnapshot i4 = createOrderItem(
+                    "line-demo-106d", id("item-jamun"), "Warm Gulab Jamun Tart", null, 2, 22000, "DESSERTS", "READY", List.of(), null, 500);
+
+            Order o6 = createDemoOrder(
+                    "order-demo-106", tenantId, branchId, "IND-0106", "DINE_IN",
+                    "Ananya Iyer", "+91-9810000006", null, "PAID", 1,
+                    List.of(i1, i2, i3, i4),
+                    createOrderTotals(172000, 8600, 8600, 189200),
+                    cashierId, cashierName, waiterId, waiterName, now.minus(3, ChronoUnit.HOURS)
+            );
+            o6.setCustomerId(customerId);
+            o6.setTableNumber("T3");
+            o6.setPaxCount(4);
+            orderRepo.save(o6);
+
+            kdsRepo.save(createDemoTicket(
+                    "kot-demo-109", tenantId, branchId, o6.getId(), o6.getOrderNumber(), "KOT-0109",
+                    "T3", "DINE_IN", "MAIN_KITCHEN", "COMPLETED", "NORMAL", 12,
+                    now.minus(3, ChronoUnit.HOURS), now.minus(175, ChronoUnit.MINUTES), now.minus(162, ChronoUnit.MINUTES),
+                    List.of(createTicketItem(i2.getLineId(), i2.getMenuItemId(), i2.getNameSnapshot(), null, 1, List.of(), null, "READY"))
+            ));
+
+            if (!invoiceRepo.existsById(id("inv-demo-101")) && !existingInvNums.contains("SAFF-IND-2026-00001")) {
+                Invoice inv1 = createDemoInvoice(
+                        "inv-demo-101", tenantId, branchId, o6, "SAFF-IND-2026-00001",
+                        189200, "PAID", cashierEmail, now.minus(155, ChronoUnit.MINUTES));
+                invoiceRepo.save(inv1);
+                paymentRepo.save(createDemoPayment(
+                        "pay-demo-101", tenantId, branchId, inv1.getId(), o6.getId(),
+                        "UPI", 189200, "CAPTURED", "UPI-GPAY-9021881", cashierEmail, now.minus(155, ChronoUnit.MINUTES)));
+            }
+        }
+
+        // 2. Settled Delivery Order (IND-0107) + Paid Invoice + Card Payment
+        if (!orderRepo.existsById(id("order-demo-107")) && !existingOrderNums.contains("IND-0107")) {
+            Order.OrderItemSnapshot b1 = createOrderItem(
+                    "line-demo-107a", id("item-biryani"), "Awadhi Dum Biryani", "Chicken", 2, 46000, "MAIN_KITCHEN", "READY", List.of(), null, 500);
+            Order.OrderItemSnapshot b2 = createOrderItem(
+                    "line-demo-107b", id("item-fizz"), "Kokum & Mint Cooler", null, 2, 14000, "BEVERAGES", "READY", List.of(), null, 500);
+
+            Order o7 = createDemoOrder(
+                    "order-demo-107", tenantId, branchId, "IND-0107", "DELIVERY",
+                    "Siddharth Kulkarni", "+91-9811223344", "100 Feet Road, Block 2, Indiranagar", "PAID", 1,
+                    List.of(b1, b2),
+                    createOrderTotals(120000, 0, 6000, 126000),
+                    cashierId, cashierName, null, null, now.minus(95, ChronoUnit.MINUTES)
+            );
+            orderRepo.save(o7);
+
+            if (!invoiceRepo.existsById(id("inv-demo-102")) && !existingInvNums.contains("SAFF-IND-2026-00002")) {
+                Invoice inv2 = createDemoInvoice(
+                        "inv-demo-102", tenantId, branchId, o7, "SAFF-IND-2026-00002",
+                        126000, "PAID", cashierEmail, now.minus(75, ChronoUnit.MINUTES));
+                invoiceRepo.save(inv2);
+                paymentRepo.save(createDemoPayment(
+                        "pay-demo-102", tenantId, branchId, inv2.getId(), o7.getId(),
+                        "CARD", 126000, "CAPTURED", "VISA-POS-7741", cashierEmail, now.minus(75, ChronoUnit.MINUTES)));
+            }
+        }
+
+        // 3. Invoice & Cash Payment for IND-0105 (Ritu Verma Takeaway) + Cash Shift balance
+        orderRepo.findById(id("order-demo-105")).ifPresent(o5 -> {
+            if (!invoiceRepo.existsById(id("inv-demo-103")) && !existingInvNums.contains("SAFF-IND-2026-00003")) {
+                Invoice inv3 = createDemoInvoice(
+                        "inv-demo-103", tenantId, branchId, o5, "SAFF-IND-2026-00003",
+                        o5.getTotals().getTotalMinor(), "PAID", cashierEmail, now.minus(18, ChronoUnit.MINUTES));
+                invoiceRepo.save(inv3);
+                paymentRepo.save(createDemoPayment(
+                        "pay-demo-103", tenantId, branchId, inv3.getId(), o5.getId(),
+                        "CASH", o5.getTotals().getTotalMinor(), "CAPTURED", "CASH-REG-01", cashierEmail, now.minus(18, ChronoUnit.MINUTES)));
+
+                shiftRepo.findById(id("shift-1")).ifPresent(shift -> {
+                    boolean alreadyHasSale = shift.getMovements().stream().anyMatch(m -> id("mv-sale-103").equals(m.getId()));
+                    if (!alreadyHasSale) {
+                        CashShift.CashMovement saleMv = new CashShift.CashMovement();
+                        saleMv.setId(id("mv-sale-103"));
+                        saleMv.setType("PAYMENT");
+                        saleMv.setAmountMinor(o5.getTotals().getTotalMinor());
+                        saleMv.setReason("Cash bill SAFF-IND-2026-00003 (IND-0105)");
+                        saleMv.setRecordedBy(cashierEmail);
+                        saleMv.setRecordedAt(now.minus(18, ChronoUnit.MINUTES));
+                        List<CashShift.CashMovement> nextMovs = new ArrayList<>(shift.getMovements());
+                        nextMovs.add(saleMv);
+                        shift.setMovements(nextMovs);
+                        shift.setCashSalesMinor(shift.getCashSalesMinor() + o5.getTotals().getTotalMinor());
+                        shift.setExpectedCashMinor(shift.getOpeningFloatMinor() + shift.getCashSalesMinor());
+                        shiftRepo.save(shift);
+                    }
+                });
+            }
+        });
+
+        // 4. Open/Issued Invoice for Takeaway Order IND-0102 (awaiting payment settlement at counter)
+        orderRepo.findById(id("order-demo-102")).ifPresent(o2 -> {
+            if (!invoiceRepo.existsById(id("inv-demo-104")) && !existingInvNums.contains("SAFF-IND-2026-00004")) {
+                Invoice inv4 = createDemoInvoice(
+                        "inv-demo-104", tenantId, branchId, o2, "SAFF-IND-2026-00004",
+                        0, "ISSUED", cashierEmail, now.minus(5, ChronoUnit.MINUTES));
+                invoiceRepo.save(inv4);
+            }
+        });
+
+        // 5. Additional Branch Expenses
+        if (!expenseRepo.existsById(id("exp-demo-2"))) {
+            Expense e2 = new Expense();
+            e2.setId(id("exp-demo-2"));
+            e2.setTenantId(tenantId);
+            e2.setBranchId(branchId);
+            e2.setCategory("SUPPLIES");
+            e2.setDescription("Fresh heirloom tomatoes, paneer & herbs morning batch");
+            e2.setAmountMinor(145000);
+            e2.setRecordedBy(managerEmail);
+            e2.setCreatedAt(now.minus(6, ChronoUnit.HOURS));
+            expenseRepo.save(e2);
+        }
+        if (!expenseRepo.existsById(id("exp-demo-3"))) {
+            Expense e3 = new Expense();
+            e3.setId(id("exp-demo-3"));
+            e3.setTenantId(tenantId);
+            e3.setBranchId(branchId);
+            e3.setCategory("MAINTENANCE");
+            e3.setDescription("Tandoor charcoal pit cleaning & blower calibration");
+            e3.setAmountMinor(320000);
+            e3.setRecordedBy(ownerEmail);
+            e3.setCreatedAt(now.minus(12, ChronoUnit.HOURS));
+            expenseRepo.save(e3);
+        }
+
+        // 6. Received Purchase Order + Stock Ledger Movements
+        if (!poRepo.existsById(id("po-demo-2"))) {
+            PurchaseOrder po2 = new PurchaseOrder();
+            po2.setId(id("po-demo-2"));
+            po2.setTenantId(tenantId);
+            po2.setBranchId(branchId);
+            po2.setPoNumber("PO-2026-009");
+            po2.setSupplierId(id("sup-dairy"));
+            po2.setSupplierName("Nandini Artisan Dairy & Produce");
+            po2.setStatus("RECEIVED");
+            PurchaseOrder.PurchaseItem item = new PurchaseOrder.PurchaseItem();
+            item.setIngredientId(id("ing-paneer"));
+            item.setIngredientName("Fresh Malai Paneer");
+            item.setQuantity(12);
+            item.setUnit("kg");
+            item.setUnitCostMinor(32000);
+            po2.setItems(List.of(item));
+            po2.setTotalCostMinor(384000);
+            po2.setRequestedBy(managerEmail);
+            po2.setApprovedBy(ownerEmail);
+            po2.setCreatedAt(now.minus(1, ChronoUnit.DAYS));
+            poRepo.save(po2);
+        }
+
+        seedStockMovement("stk-demo-1", tenantId, branchId, id("ing-paneer"), "Fresh Malai Paneer", "RECEIPT", 12.0, "kg", "PO-2026-009", "Morning dairy & paneer delivery", managerEmail, now.minus(1, ChronoUnit.DAYS));
+        seedStockMovement("stk-demo-2", tenantId, branchId, id("ing-paneer"), "Fresh Malai Paneer", "ORDER_DEDUCTION", -0.9, "kg", "IND-0106", "Auto recipe deduction for Smoked Paneer Tikka", cashierEmail, now.minus(3, ChronoUnit.HOURS));
+        seedStockMovement("stk-demo-3", tenantId, branchId, id("ing-saffron"), "Kashmiri Saffron", "ORDER_DEDUCTION", -3.0, "gm", "IND-0106", "Recipe deduction triggered low-stock threshold", cashierEmail, now.minus(3, ChronoUnit.HOURS));
+        seedStockMovement("stk-demo-4", tenantId, branchId, id("ing-basmati"), "Aged Basmati Rice", "RECEIPT", 25.0, "kg", "PO-2026-008", "Weekly staple grain restock", ownerEmail, now.minus(2, ChronoUnit.DAYS));
+
+        // 7. Governance & Operational Audit Logs + Sync Cursor
+        seedAudit("audit-demo-1", null, null, id("user-superadmin"), "superadmin@kalas.io", "PLATFORM_OWNER",
+                "TENANT_ONBOARDED", "Tenant", tenantId, "Onboarded Saffron Heritage Hospitality onto Growth tier", now.minus(18, ChronoUnit.DAYS));
+        seedAudit("audit-demo-2", tenantId, branchId, id("user-owner1"), ownerEmail, "HOTEL_ADMIN",
+                "BUSINESS_SETTINGS_UPDATED", "HotelSettings", id("settings-saffron"), "Configured 5% GST and SAFF invoice prefix", now.minus(2, ChronoUnit.DAYS));
+        seedAudit("audit-demo-3", tenantId, branchId, id("user-manager1"), managerEmail, "HOTEL_MANAGER",
+                "PURCHASE_ORDER_RECEIVED", "PurchaseOrder", id("po-demo-2"), "Received 12 kg Fresh Malai Paneer from Nandini Dairy", now.minus(1, ChronoUnit.DAYS));
+        seedAudit("audit-demo-4", tenantId, branchId, cashierId, cashierEmail, "CASHIER",
+                "PAYMENT_CAPTURED", "Payment", id("pay-demo-101"), "Captured UPI payment ₹1,892.00 for SAFF-IND-2026-00001", now.minus(155, ChronoUnit.MINUTES));
+
+        if (!syncCursorRepo.existsById("EDGE_PRIMARY")) {
+            SyncCursor cursor = new SyncCursor();
+            cursor.setId("EDGE_PRIMARY");
+            cursor.setCursorPosition(18L);
+            cursor.setLastSuccessfulSyncAt(now);
+            syncCursorRepo.save(cursor);
+        }
+    }
+
+    private Invoice createDemoInvoice(
+            String keyId,
+            String tenantId,
+            String branchId,
+            Order order,
+            String invoiceNumber,
+            long paidMinor,
+            String status,
+            String issuedBy,
+            Instant issuedAt) {
+        Invoice inv = new Invoice();
+        inv.setId(id(keyId));
+        inv.setTenantId(tenantId);
+        inv.setBranchId(branchId);
+        inv.setOrderId(order.getId());
+        inv.setOrderNumber(order.getOrderNumber());
+        inv.setInvoiceNumber(invoiceNumber);
+        inv.setTableNumber(order.getTableNumber());
+        inv.setOrderType(order.getOrderType());
+        inv.setCustomerName(order.getCustomerName());
+        inv.setPaxCount(order.getPaxCount());
+        inv.setComplimentary(order.isComplimentary());
+        inv.setImmutable(true);
+        inv.setSubtotalMinor(order.getTotals().getSubtotalMinor());
+        inv.setDiscountMinor(order.getTotals().getDiscountMinor());
+        inv.setServiceChargeMinor(order.getTotals().getServiceChargeMinor());
+        inv.setTaxMinor(order.getTotals().getTaxMinor());
+        inv.setTotalMinor(order.getTotals().getTotalMinor());
+        inv.setPaidMinor(paidMinor);
+        inv.setStatus(status);
+        inv.setIssuedBy(issuedBy);
+        inv.setIssuedAt(issuedAt);
+        inv.setCreatedAt(issuedAt);
+        inv.setItems(order.getItems());
+        return inv;
+    }
+
+    private Payment createDemoPayment(
+            String keyId,
+            String tenantId,
+            String branchId,
+            String invoiceId,
+            String orderId,
+            String method,
+            long amountMinor,
+            String status,
+            String providerRef,
+            String capturedBy,
+            Instant capturedAt) {
+        Payment p = new Payment();
+        p.setId(id(keyId));
+        p.setTenantId(tenantId);
+        p.setBranchId(branchId);
+        p.setInvoiceId(invoiceId);
+        p.setOrderId(orderId);
+        p.setMethod(method);
+        p.setAmountMinor(amountMinor);
+        p.setStatus(status);
+        p.setProviderReference(providerRef);
+        p.setIdempotencyKey("seed-" + keyId);
+        p.setCapturedBy(capturedBy);
+        p.setCapturedAt(capturedAt);
+        p.setCreatedAt(capturedAt);
+        return p;
+    }
+
+    private void seedStockMovement(
+            String keyId,
+            String tenantId,
+            String branchId,
+            String ingredientId,
+            String ingredientName,
+            String movementType,
+            double deltaQty,
+            String unit,
+            String refId,
+            String reason,
+            String recordedBy,
+            Instant createdAt) {
+        if (stockMovementRepo.existsById(id(keyId))) {
+            return;
+        }
+        StockMovement sm = new StockMovement();
+        sm.setId(id(keyId));
+        sm.setTenantId(tenantId);
+        sm.setBranchId(branchId);
+        sm.setIngredientId(ingredientId);
+        sm.setIngredientName(ingredientName);
+        sm.setMovementType(movementType);
+        sm.setDeltaQuantity(deltaQty);
+        sm.setUnit(unit);
+        sm.setReferenceId(refId);
+        sm.setReason(reason);
+        sm.setRecordedBy(recordedBy);
+        sm.setCreatedAt(createdAt);
+        stockMovementRepo.save(sm);
+    }
+
+    private void seedAudit(
+            String keyId,
+            String tenantId,
+            String branchId,
+            String actorId,
+            String actorEmail,
+            String actorRole,
+            String action,
+            String resourceType,
+            String resourceId,
+            String reason,
+            Instant createdAt) {
+        if (auditLogRepo.existsById(id(keyId))) {
+            return;
+        }
+        AuditLog log = new AuditLog();
+        log.setId(id(keyId));
+        log.setTenantId(tenantId);
+        log.setBranchId(branchId);
+        log.setActorUserId(actorId);
+        log.setActorEmail(actorEmail);
+        log.setActorRole(actorRole);
+        log.setAction(action);
+        log.setResourceType(resourceType);
+        log.setResourceId(resourceId);
+        log.setReason(reason);
+        log.setCreatedAt(createdAt);
+        auditLogRepo.save(log);
+    }
+
+    private Order.OrderItemSnapshot createOrderItem(
+            String lineKey,
+            String menuItemId,
+            String name,
+            String variantName,
+            int quantity,
+            long unitPriceMinor,
+            String station,
+            String kitchenStatus,
+            List<Order.ModifierSnapshot> modifiers,
+            String notes,
+            int taxRateBps) {
+        Order.OrderItemSnapshot item = new Order.OrderItemSnapshot();
+        item.setLineId(id(lineKey));
+        item.setMenuItemId(menuItemId);
+        item.setNameSnapshot(name);
+        item.setVariantName(variantName);
+        item.setQuantity(quantity);
+        item.setUnitPriceMinor(unitPriceMinor);
+        long modSum = 0;
+        for (Order.ModifierSnapshot m : modifiers) {
+            modSum += m.getPriceMinor();
+        }
+        item.setModifierTotalMinor(modSum);
+        item.setModifiers(modifiers);
+        item.setStation(station);
+        item.setKitchenStatus(kitchenStatus);
+        item.setNotes(notes);
+        item.setTaxRateBps(taxRateBps);
+        return item;
+    }
+
+    private Order.OrderTotals createOrderTotals(long subtotalMinor, long serviceChargeMinor, long taxMinor, long totalMinor) {
+        Order.OrderTotals t = new Order.OrderTotals();
+        t.setSubtotalMinor(subtotalMinor);
+        t.setServiceChargeMinor(serviceChargeMinor);
+        t.setTaxMinor(taxMinor);
+        t.setTotalMinor(totalMinor);
+        return t;
+    }
+
+    private Order createDemoOrder(
+            String keyId,
+            String tenantId,
+            String branchId,
+            String orderNumber,
+            String orderType,
+            String customerName,
+            String customerPhone,
+            String deliveryAddress,
+            String status,
+            int kotCount,
+            List<Order.OrderItemSnapshot> items,
+            Order.OrderTotals totals,
+            String createdBy,
+            String createdByName,
+            String waiterId,
+            String waiterName,
+            Instant createdAt) {
+        Order o = new Order();
+        o.setId(id(keyId));
+        o.setTenantId(tenantId);
+        o.setBranchId(branchId);
+        o.setOrderNumber(orderNumber);
+        o.setOrderType(orderType);
+        o.setCustomerName(customerName);
+        o.setCustomerPhone(customerPhone);
+        o.setDeliveryAddress(deliveryAddress);
+        o.setStatus(status);
+        o.setKotCount(kotCount);
+        o.setItems(items);
+        o.setTotals(totals);
+        o.setCreatedBy(createdBy);
+        o.setCreatedByName(createdByName);
+        o.setAssignedWaiterId(waiterId);
+        o.setAssignedWaiterName(waiterName);
+        o.setCreatedAt(createdAt);
+        o.setUpdatedAt(Instant.now());
+        return o;
+    }
+
+    private KitchenTicket.TicketItem createTicketItem(
+            String lineId,
+            String menuItemId,
+            String name,
+            String variantName,
+            int quantity,
+            List<String> modifiers,
+            String notes,
+            String status) {
+        KitchenTicket.TicketItem ti = new KitchenTicket.TicketItem();
+        ti.setLineId(lineId);
+        ti.setMenuItemId(menuItemId);
+        ti.setName(name);
+        ti.setVariantName(variantName);
+        ti.setQuantity(quantity);
+        ti.setModifiers(modifiers);
+        ti.setNotes(notes);
+        ti.setStatus(status);
+        return ti;
+    }
+
+    private KitchenTicket createDemoTicket(
+            String keyId,
+            String tenantId,
+            String branchId,
+            String orderId,
+            String orderNumber,
+            String ticketNumber,
+            String tableNumber,
+            String orderType,
+            String station,
+            String status,
+            String priority,
+            int targetPrepMinutes,
+            Instant createdAt,
+            Instant startedAt,
+            Instant completedAt,
+            List<KitchenTicket.TicketItem> items) {
+        KitchenTicket kt = new KitchenTicket();
+        kt.setId(id(keyId));
+        kt.setTenantId(tenantId);
+        kt.setBranchId(branchId);
+        kt.setOrderId(orderId);
+        kt.setOrderNumber(orderNumber);
+        kt.setTicketNumber(ticketNumber);
+        kt.setRevision(1);
+        kt.setTableNumber(tableNumber);
+        kt.setOrderType(orderType);
+        kt.setStation(station);
+        kt.setStatus(status);
+        kt.setPriority(priority);
+        kt.setTargetPrepMinutes(targetPrepMinutes);
+        kt.setCreatedAt(createdAt);
+        kt.setStartedAt(startedAt);
+        kt.setCompletedAt(completedAt);
+        kt.setItems(items);
+        return kt;
     }
 
     private FeatureFlag createFlag(String keyId, String key, String name, String desc, boolean global, boolean kill, List<String> plans, int pct) {

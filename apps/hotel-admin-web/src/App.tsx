@@ -20,6 +20,7 @@ import { AppShell, LoginView, useAuth, usePanelRoute, useRealtimeBranch, useToas
 import type {
   ApprovalRequestDto,
   AuditLogDto,
+  CashShiftDto,
   CustomerProfileDto,
   DiningTableDto,
   ExpenseDto,
@@ -32,7 +33,9 @@ import type {
   OrderDto,
   PaymentDto,
   PurchaseOrderDto,
+  RecipeDto,
   StaffMemberDto,
+  StockMovementDto,
   SupplierDto,
   SyncStatusDto,
 } from './core/contracts';
@@ -75,7 +78,7 @@ type HotelAdminRoute = (typeof ROUTES)[number];
 const NAV: { id: HotelAdminRoute; label: string; icon: React.ReactNode }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard size={16} /> },
   { id: 'billing', label: 'Orders & Billing', icon: <Receipt size={16} /> },
-  { id: 'tables', label: 'Tables & Floors', icon: <Grid size={16} /> },
+  { id: 'tables', label: 'Tables & Areas', icon: <Grid size={16} /> },
   { id: 'menu', label: 'Menu Management', icon: <UtensilsCrossed size={16} /> },
   { id: 'inventory', label: 'Inventory', icon: <Package size={16} /> },
   { id: 'customers', label: 'CRM & Loyalty', icon: <HeartHandshake size={16} /> },
@@ -108,63 +111,90 @@ export default function App() {
   const [payments, setPayments] = useState<PaymentDto[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequestDto[]>([]);
   const [ingredients, setIngredients] = useState<IngredientDto[]>([]);
+  const [stockMovements, setStockMovements] = useState<StockMovementDto[]>([]);
+  const [recipes, setRecipes] = useState<RecipeDto[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierDto[]>([]);
   const [pos, setPos] = useState<PurchaseOrderDto[]>([]);
   const [expenses, setExpenses] = useState<ExpenseDto[]>([]);
+  const [cashShifts, setCashShifts] = useState<CashShiftDto[]>([]);
   const [finance, setFinance] = useState<Record<string, unknown> | null>(null);
   const [customers, setCustomers] = useState<CustomerProfileDto[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogDto[]>([]);
   const [syncStatus, setSyncStatus] = useState<SyncStatusDto | null>(null);
+  const [dataLoading, setDataLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const bQuery = activeBranchId && !branchScopeAll ? `?branchId=${encodeURIComponent(activeBranchId)}` : '';
+  const scopedQuery = activeBranchId && !branchScopeAll ? `?branchId=${encodeURIComponent(activeBranchId)}` : '?allBranches=true';
 
   const loadData = useCallback(async () => {
     if (!user || !activeBranchId) return;
-    try {
-      const [dash, sett, stf, cats, items, secs, tbls, ords, invs, pays, apps, ings, sups, porders, exps, fin, custs, audits, sync] = await Promise.all([
-        api.get<Record<string, unknown>>(`/api/v1/business/dashboard${bQuery}`),
-        api.get<HotelSettingsDto>('/api/v1/business/settings'),
-        api.get<StaffMemberDto[]>(`/api/v1/staff${bQuery}`),
-        api.get<MenuCategoryDto[]>('/api/v1/menu/categories'),
-        api.get<MenuItemDto[]>('/api/v1/menu/items'),
-        api.get<FloorSectionDto[]>(`/api/v1/tables/sections?branchId=${activeBranchId}`),
-        api.get<DiningTableDto[]>(`/api/v1/tables?branchId=${activeBranchId}`),
-        api.get<OrderDto[]>(`/api/v1/orders?branchId=${activeBranchId}`),
-        api.get<InvoiceDto[]>(`/api/v1/bills?branchId=${activeBranchId}`),
-        api.get<PaymentDto[]>(`/api/v1/payments?branchId=${activeBranchId}`),
-        api.get<ApprovalRequestDto[]>(`/api/v1/approvals?branchId=${activeBranchId}`),
-        api.get<IngredientDto[]>(`/api/v1/inventory/summary?branchId=${activeBranchId}`),
-        api.get<SupplierDto[]>('/api/v1/suppliers'),
-        api.get<PurchaseOrderDto[]>(`/api/v1/purchases?branchId=${activeBranchId}`),
-        api.get<ExpenseDto[]>(`/api/v1/expenses?branchId=${activeBranchId}`),
-        api.get<Record<string, unknown>>(`/api/v1/finance/summary${bQuery}`),
-        api.get<CustomerProfileDto[]>('/api/v1/customers'),
-        api.get<AuditLogDto[]>(`/api/v1/business/audit-logs${bQuery}`),
-        api.get<SyncStatusDto>('/api/v1/sync/status'),
-      ]);
-      setDashboard(dash);
-      setSettings(sett);
-      setStaff(stf);
-      setCategories(cats);
-      setMenuItems(items);
-      setSections(secs);
-      setTables(tbls);
-      setOrders(ords);
-      setInvoices(invs);
-      setPayments(pays);
-      setApprovals(apps);
-      setIngredients(ings);
-      setSuppliers(sups);
-      setPos(porders);
-      setExpenses(exps);
-      setFinance(fin);
-      setCustomers(custs);
-      setAuditLogs(audits);
-      setSyncStatus(sync);
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Failed to load owner workspace', 'error');
+    setDataLoading(true);
+    setLoadError(null);
+    const results = await Promise.allSettled([
+      api.get<Record<string, unknown>>(`/api/v1/business/dashboard${bQuery}`),
+      api.get<HotelSettingsDto>('/api/v1/business/settings'),
+      api.get<StaffMemberDto[]>(`/api/v1/staff${bQuery}`),
+      api.get<MenuCategoryDto[]>('/api/v1/menu/categories'),
+      api.get<MenuItemDto[]>('/api/v1/menu/items'),
+      api.get<FloorSectionDto[]>(`/api/v1/tables/sections?branchId=${activeBranchId}`),
+      api.get<DiningTableDto[]>(`/api/v1/tables?branchId=${activeBranchId}`),
+      api.get<OrderDto[]>(`/api/v1/orders?branchId=${activeBranchId}`),
+      api.get<InvoiceDto[]>(`/api/v1/bills?branchId=${activeBranchId}`),
+      api.get<PaymentDto[]>(`/api/v1/payments?branchId=${activeBranchId}`),
+      api.get<ApprovalRequestDto[]>(`/api/v1/approvals?branchId=${activeBranchId}`),
+      api.get<IngredientDto[]>(`/api/v1/inventory/summary${scopedQuery}`),
+      api.get<SupplierDto[]>('/api/v1/suppliers'),
+      api.get<PurchaseOrderDto[]>(`/api/v1/purchases${scopedQuery}`),
+      api.get<ExpenseDto[]>(`/api/v1/expenses${scopedQuery}`),
+      api.get<Record<string, unknown>>(`/api/v1/finance/summary${bQuery}`),
+      api.get<CustomerProfileDto[]>('/api/v1/customers'),
+      api.get<AuditLogDto[]>(`/api/v1/business/audit-logs${bQuery}`),
+      api.get<SyncStatusDto>('/api/v1/sync/status'),
+      api.get<StockMovementDto[]>(`/api/v1/inventory/movements${scopedQuery}`),
+      api.get<RecipeDto[]>('/api/v1/inventory/recipes'),
+      api.get<CashShiftDto[]>(`/api/v1/cash-shifts${scopedQuery}`),
+    ]);
+
+    const errors: string[] = [];
+    const pick = <T,>(idx: number, apply: (val: T) => void) => {
+      const r = results[idx];
+      if (r.status === 'fulfilled') {
+        apply(r.value as T);
+      } else {
+        const msg = r.reason instanceof Error ? r.reason.message : 'Request failed';
+        errors.push(msg);
+      }
+    };
+
+    pick<Record<string, unknown>>(0, setDashboard);
+    pick<HotelSettingsDto>(1, setSettings);
+    pick<StaffMemberDto[]>(2, setStaff);
+    pick<MenuCategoryDto[]>(3, setCategories);
+    pick<MenuItemDto[]>(4, setMenuItems);
+    pick<FloorSectionDto[]>(5, setSections);
+    pick<DiningTableDto[]>(6, setTables);
+    pick<OrderDto[]>(7, setOrders);
+    pick<InvoiceDto[]>(8, setInvoices);
+    pick<PaymentDto[]>(9, setPayments);
+    pick<ApprovalRequestDto[]>(10, setApprovals);
+    pick<IngredientDto[]>(11, setIngredients);
+    pick<SupplierDto[]>(12, setSuppliers);
+    pick<PurchaseOrderDto[]>(13, setPos);
+    pick<ExpenseDto[]>(14, setExpenses);
+    pick<Record<string, unknown>>(15, setFinance);
+    pick<CustomerProfileDto[]>(16, setCustomers);
+    pick<AuditLogDto[]>(17, setAuditLogs);
+    pick<SyncStatusDto>(18, setSyncStatus);
+    pick<StockMovementDto[]>(19, setStockMovements);
+    pick<RecipeDto[]>(20, setRecipes);
+    pick<CashShiftDto[]>(21, setCashShifts);
+
+    if (errors.length > 0) {
+      setLoadError(`${errors.length} data feed(s) failed (${errors[0]})`);
     }
-  }, [activeBranchId, api, bQuery, pushToast, user]);
+    setDataLoading(false);
+  }, [activeBranchId, api, bQuery, scopedQuery, user]);
 
   useEffect(() => {
     void loadData();
@@ -209,14 +239,29 @@ export default function App() {
         </label>
       }
     >
+      {loadError && (
+        <div className="k-banner k-banner-warning">
+          <span><strong>Warning:</strong> {loadError}</span>
+          <button type="button" className="k-btn k-btn-sm k-btn-primary" onClick={() => void loadData()}>
+            Retry
+          </button>
+        </div>
+      )}
       {section === 'dashboard' && (
         <DashboardPage
           api={api}
           dashboard={dashboard}
+          finance={finance}
+          orders={orders}
+          payments={payments}
+          expenses={expenses}
+          tables={tables}
           branchScopeAll={branchScopeAll}
           approvals={approvals}
           branches={branches}
           ingredients={ingredients}
+          dataLoading={dataLoading}
+          loadError={loadError}
           onReload={loadData}
           pushToast={pushToast}
         />
@@ -260,12 +305,25 @@ export default function App() {
         />
       )}
       {section === 'orders' && <OrdersFeedPage orders={orders} />}
-      {section === 'billing' && <BillingPage invoices={invoices} payments={payments} />}
+      {section === 'billing' && (
+        <BillingPage
+          api={api}
+          orders={orders}
+          invoices={invoices}
+          payments={payments}
+          approvals={approvals}
+          onReload={loadData}
+          pushToast={pushToast}
+        />
+      )}
       {section === 'inventory' && (
         <InventoryPage
           api={api}
           activeBranchId={activeBranchId}
           ingredients={ingredients}
+          movements={stockMovements}
+          recipes={recipes}
+          menuItems={menuItems}
           onReload={loadData}
           pushToast={pushToast}
         />
@@ -273,8 +331,10 @@ export default function App() {
       {section === 'suppliers' && (
         <SuppliersPage
           api={api}
+          activeBranchId={activeBranchId}
           pos={pos}
           suppliers={suppliers}
+          ingredients={ingredients}
           onReload={loadData}
           pushToast={pushToast}
         />
@@ -283,20 +343,35 @@ export default function App() {
         <FinancePage
           api={api}
           activeBranchId={activeBranchId}
+          branchScopeAll={branchScopeAll}
           finance={finance}
           expenses={expenses}
+          payments={payments}
+          cashShifts={cashShifts}
           onReload={loadData}
           pushToast={pushToast}
         />
       )}
       {section === 'customers' && <CustomersCrmPage customers={customers} />}
-      {section === 'reports' && <ReportsPage orders={orders} activeBranchId={activeBranchId} />}
+      {section === 'reports' && (
+        <ReportsPage
+          activeBranchId={activeBranchId}
+          orders={orders}
+          invoices={invoices}
+          payments={payments}
+          expenses={expenses}
+          ingredients={ingredients}
+          movements={stockMovements}
+          cashShifts={cashShifts}
+        />
+      )}
       {section === 'integrations' && <IntegrationsSyncPage syncStatus={syncStatus} />}
       {section === 'settings' && (
         <SettingsPage
           api={api}
           settings={settings}
           onSettingsChange={setSettings}
+          onReload={loadData}
           pushToast={pushToast}
         />
       )}

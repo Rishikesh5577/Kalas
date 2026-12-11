@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { Banknote, Clock, CreditCard, Layers, Wallet } from 'lucide-react';
+import { Banknote, Clock, CreditCard, Layers, QrCode, Wallet } from 'lucide-react';
 import type { InvoiceDto, PaymentMethod } from './core/contracts';
 import { formatMoneyMinor } from './core/permissions';
 
-type TabKind = 'CARD' | 'WALLET' | 'OTHER' | 'DUE' | 'CASH';
+type TabKind = 'CASH' | 'UPI' | 'CARD' | 'WALLET' | 'OTHER' | 'DUE';
 
 export interface SplitTenderLine {
   id: string;
@@ -53,6 +53,7 @@ export function PartPaymentScreen({
 
     const methodMap: Record<TabKind, PaymentMethod> = {
       CASH: 'CASH',
+      UPI: 'UPI',
       CARD: 'CARD',
       WALLET: 'WALLET',
       OTHER: 'OTHER',
@@ -62,7 +63,7 @@ export function PartPaymentScreen({
       ...prev,
       {
         id: `t-${Date.now()}-${prev.length}`,
-        label: `Paid via ${activeTab === 'OTHER' ? `Other (${subMethodLabel || 'UPI/Paytm'})` : subMethodLabel}`,
+        label: `Paid via ${activeTab === 'OTHER' ? `Other (${subMethodLabel || 'Wallet/NEFT'})` : subMethodLabel}`,
         method: methodMap[activeTab],
         amountMinor: minor,
         providerReference: refText.trim() || subMethodLabel.toUpperCase(),
@@ -119,7 +120,7 @@ export function PartPaymentScreen({
           type="button"
           onClick={() => selectTab('CASH', 'Cash')}
           style={{
-            padding: '12px 24px', border: 'none', borderRight: '1px solid #e5e7eb', cursor: 'pointer',
+            padding: '12px 22px', border: 'none', borderRight: '1px solid #e5e7eb', cursor: 'pointer',
             background: activeTab === 'CASH' ? '#fef2f2' : '#fff', color: activeTab === 'CASH' ? '#d92b2b' : '#374151',
             display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, fontSize: 12.5, fontWeight: 600,
           }}
@@ -128,9 +129,20 @@ export function PartPaymentScreen({
         </button>
         <button
           type="button"
+          onClick={() => selectTab('UPI', 'UPI')}
+          style={{
+            padding: '12px 22px', border: 'none', borderRight: '1px solid #e5e7eb', cursor: 'pointer',
+            background: activeTab === 'UPI' ? '#fef2f2' : '#fff', color: activeTab === 'UPI' ? '#d92b2b' : '#374151',
+            display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, fontSize: 12.5, fontWeight: 600,
+          }}
+        >
+          <QrCode size={18} /> UPI
+        </button>
+        <button
+          type="button"
           onClick={() => selectTab('CARD', 'Card')}
           style={{
-            padding: '12px 24px', border: 'none', borderRight: '1px solid #e5e7eb', cursor: 'pointer',
+            padding: '12px 22px', border: 'none', borderRight: '1px solid #e5e7eb', cursor: 'pointer',
             background: activeTab === 'CARD' ? '#fef2f2' : '#fff', color: activeTab === 'CARD' ? '#d92b2b' : '#374151',
             display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, fontSize: 12.5, fontWeight: 600,
           }}
@@ -141,7 +153,7 @@ export function PartPaymentScreen({
           type="button"
           onClick={() => selectTab('WALLET', 'Wallets')}
           style={{
-            padding: '12px 24px', border: 'none', borderRight: '1px solid #e5e7eb', cursor: 'pointer',
+            padding: '12px 22px', border: 'none', borderRight: '1px solid #e5e7eb', cursor: 'pointer',
             background: activeTab === 'WALLET' ? '#fef2f2' : '#fff', color: activeTab === 'WALLET' ? '#d92b2b' : '#374151',
             display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, fontSize: 12.5, fontWeight: 600,
           }}
@@ -150,9 +162,9 @@ export function PartPaymentScreen({
         </button>
         <button
           type="button"
-          onClick={() => selectTab('OTHER', 'Paytm / UPI')}
+          onClick={() => selectTab('OTHER', 'Bank / Coupon')}
           style={{
-            padding: '12px 24px', border: 'none', borderRight: '1px solid #e5e7eb', cursor: 'pointer',
+            padding: '12px 22px', border: 'none', borderRight: '1px solid #e5e7eb', cursor: 'pointer',
             background: activeTab === 'OTHER' ? '#fef2f2' : '#fff', color: activeTab === 'OTHER' ? '#d92b2b' : '#374151',
             display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, fontSize: 12.5, fontWeight: 600,
           }}

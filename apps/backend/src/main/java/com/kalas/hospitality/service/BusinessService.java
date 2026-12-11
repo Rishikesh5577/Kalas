@@ -24,6 +24,9 @@ public class BusinessService {
     private final PaymentRepository paymentRepo;
     private final RefundRecordRepository refundRepo;
     private final ExpenseRepository expenseRepo;
+    private final IngredientRepository ingredientRepo;
+    private final PurchaseOrderRepository poRepo;
+    private final CashShiftRepository shiftRepo;
     private final AuditLogRepository auditRepo;
     private final KitchenTicketRepository ticketRepo;
     private final RefreshSessionRepository sessionRepo;
@@ -42,6 +45,9 @@ public class BusinessService {
             PaymentRepository paymentRepo,
             RefundRecordRepository refundRepo,
             ExpenseRepository expenseRepo,
+            IngredientRepository ingredientRepo,
+            PurchaseOrderRepository poRepo,
+            CashShiftRepository shiftRepo,
             AuditLogRepository auditRepo,
             KitchenTicketRepository ticketRepo,
             RefreshSessionRepository sessionRepo,
@@ -58,6 +64,9 @@ public class BusinessService {
         this.paymentRepo = paymentRepo;
         this.refundRepo = refundRepo;
         this.expenseRepo = expenseRepo;
+        this.ingredientRepo = ingredientRepo;
+        this.poRepo = poRepo;
+        this.shiftRepo = shiftRepo;
         this.auditRepo = auditRepo;
         this.ticketRepo = ticketRepo;
         this.sessionRepo = sessionRepo;
@@ -78,19 +87,19 @@ public class BusinessService {
                 : branches.stream().flatMap(b -> ticketRepo.findByTenantIdAndBranchIdOrderByCreatedAtAsc(tenantId, b.getId()).stream()).toList();
 
         long grossSalesMinor = orders.stream()
-                .filter(o -> !"CANCELLED".equals(o.getStatus()) && !"DRAFT".equals(o.getStatus()))
+                .filter(o -> !List.of("CANCELLED", "DRAFT", "HOLD").contains(o.getStatus()))
                 .mapToLong(o -> o.getTotals().getSubtotalMinor())
                 .sum();
         long netSalesMinor = orders.stream()
-                .filter(o -> !"CANCELLED".equals(o.getStatus()) && !"DRAFT".equals(o.getStatus()))
+                .filter(o -> !List.of("CANCELLED", "DRAFT", "HOLD").contains(o.getStatus()))
                 .mapToLong(o -> o.getTotals().getSubtotalMinor() - o.getTotals().getDiscountMinor())
                 .sum();
         long taxCollectedMinor = orders.stream()
-                .filter(o -> !"CANCELLED".equals(o.getStatus()) && !"DRAFT".equals(o.getStatus()))
+                .filter(o -> !List.of("CANCELLED", "DRAFT", "HOLD").contains(o.getStatus()))
                 .mapToLong(o -> o.getTotals().getTaxMinor())
                 .sum();
         long activeOrders = orders.stream()
-                .filter(o -> !List.of("PAID", "CANCELLED", "DRAFT").contains(o.getStatus()))
+                .filter(o -> !List.of("PAID", "CANCELLED", "DRAFT", "HOLD").contains(o.getStatus()))
                 .count();
         long cancelledOrders = orders.stream().filter(o -> "CANCELLED".equals(o.getStatus())).count();
         long occupiedTables = tables.stream().filter(t -> !"AVAILABLE".equals(t.getStatus())).count();
@@ -385,23 +394,99 @@ public class BusinessService {
         List<Expense> expenses = (branchId != null && !branchId.isBlank())
                 ? expenseRepo.findByTenantIdAndBranchIdOrderByIncurredAtDesc(tenantId, branchId)
                 : expenseRepo.findByTenantIdOrderByIncurredAtDesc(tenantId);
+        List<Ingredient> ingredients = (branchId != null && !branchId.isBlank())
+                ? ingredientRepo.findByTenantIdAndBranchIdOrderByNameAsc(tenantId, branchId)
+                : ingredientRepo.findByTenantIdOrderByNameAsc(tenantId);
+        List<PurchaseOrder> pos = (branchId != null && !branchId.isBlank())
+                ? poRepo.findByTenantIdAndBranchIdOrderByCreatedAtDesc(tenantId, branchId)
+                : poRepo.findByTenantIdOrderByCreatedAtDesc(tenantId);
+        List<CashShift> shifts = (branchId != null && !branchId.isBlank())
+                ? shiftRepo.findByTenantIdAndBranchIdOrderByOpenedAtDesc(tenantId, branchId)
+                : shiftRepo.findByTenantIdOrderByOpenedAtDesc(tenantId);
 
-        long grossSales = orders.stream().filter(o -> !"CANCELLED".equals(o.getStatus()) && !"DRAFT".equals(o.getStatus()))
-                .mapToLong(o -> o.getTotals().getSubtotalMinor()).sum();
-        long discounts = orders.stream().filter(o -> !"CANCELLED".equals(o.getStatus()) && !"DRAFT".equals(o.getStatus()))
-                .mapToLong(o -> o.getTotals().getDiscountMinor()).sum();
-        long taxes = orders.stream().filter(o -> !"CANCELLED".equals(o.getStatus()) && !"DRAFT".equals(o.getStatus()))
-                .mapToLong(o -> o.getTotals().getTaxMinor()).sum();
-        long serviceCharges = orders.stream().filter(o -> !"CANCELLED".equals(o.getStatus()) && !"DRAFT".equals(o.getStatus()))
-                .mapToLong(o -> o.getTotals().getServiceChargeMinor()).sum();
+        List<Order> validOrders = orders.stream()
+                .filter(o -> !List.of("CANCELLED", "DRAFT", "HOLD").contains(o.getStatus()))
+                .toList();
+        long grossSales = validOrders.stream().mapToLong(o -> o.getTotals().getSubtotalMinor()).sum();
+        long discounts = validOrders.stream().mapToLong(o -> o.getTotals().getDiscountMinor()).sum();
+        long taxes = validOrders.stream().mapToLong(o -> o.getTotals().getTaxMinor()).sum();
+        long serviceCharges = validOrders.stream().mapToLong(o -> o.getTotals().getServiceChargeMinor()).sum();
+        long deliveryFees = validOrders.stream().mapToLong(o -> o.getTotals().getDeliveryFeeMinor()).sum();
+        long totalOrderValueMinor = validOrders.stream().mapToLong(o -> o.getTotals().getTotalMinor()).sum();
         long netSales = grossSales - discounts;
-        long collectedPayments = payments.stream().filter(p -> "CAPTURED".equals(p.getStatus())).mapToLong(Payment::getAmountMinor).sum();
-        long refundedTotal = refunds.stream().filter(r -> "PROCESSED".equals(r.getStatus()) || "APPROVED".equals(r.getStatus())).mapToLong(RefundRecord::getAmountMinor).sum();
-        long expensesTotal = expenses.stream().mapToLong(Expense::getAmountMinor).sum();
 
+        long billedTotalMinor = invoices.stream().mapToLong(Invoice::getTotalMinor).sum();
+        long pendingInvoiceBalanceMinor = invoices.stream()
+                .filter(inv -> !"REFUNDED".equals(inv.getStatus()) && !"CREDITED".equals(inv.getStatus()))
+                .mapToLong(inv -> Math.max(0L, inv.getTotalMinor() - inv.getPaidMinor()))
+                .sum();
+        long unbilledOrdersMinor = validOrders.stream()
+                .filter(o -> !"BILLED".equals(o.getStatus()) && !"PAID".equals(o.getStatus()))
+                .mapToLong(o -> o.getTotals().getTotalMinor())
+                .sum();
+        long pendingReceivablesMinor = pendingInvoiceBalanceMinor + unbilledOrdersMinor;
+
+        Map<String, String> paymentMethodById = new HashMap<>();
         Map<String, Long> byMethod = new LinkedHashMap<>();
-        payments.stream().filter(p -> "CAPTURED".equals(p.getStatus()))
-                .forEach(p -> byMethod.merge(p.getMethod(), p.getAmountMinor(), Long::sum));
+        long grossCollected = 0L;
+        for (Payment p : payments) {
+            if (List.of("CAPTURED", "PARTIALLY_REFUNDED", "REFUNDED").contains(p.getStatus())) {
+                grossCollected += p.getAmountMinor();
+                String method = p.getMethod() != null ? p.getMethod() : "OTHER";
+                paymentMethodById.put(p.getId(), method);
+                byMethod.merge(method, p.getAmountMinor(), Long::sum);
+            }
+        }
+        long refundedTotal = 0L;
+        for (RefundRecord r : refunds) {
+            if ("PROCESSED".equals(r.getStatus()) || "APPROVED".equals(r.getStatus())) {
+                refundedTotal += r.getAmountMinor();
+                String m = paymentMethodById.get(r.getPaymentId());
+                if (m != null) {
+                    byMethod.computeIfPresent(m, (k, val) -> Math.max(0L, val - r.getAmountMinor()));
+                }
+            }
+        }
+        long collectedPayments = Math.max(0L, grossCollected - refundedTotal);
+        long expensesTotal = expenses.stream().mapToLong(Expense::getAmountMinor).sum();
+        Map<String, Long> expenseByCat = new LinkedHashMap<>();
+        for (Expense ex : expenses) {
+            String cat = ex.getCategory() != null && !ex.getCategory().isBlank() ? ex.getCategory().toUpperCase() : "OTHER";
+            expenseByCat.merge(cat, ex.getAmountMinor(), Long::sum);
+        }
+
+        long receivedPoSpendMinor = pos.stream()
+                .filter(po -> "RECEIVED".equals(po.getStatus()))
+                .mapToLong(PurchaseOrder::getTotalCostMinor)
+                .sum();
+        long inventoryValuationMinor = ingredients.stream()
+                .mapToLong(i -> Math.round(Math.max(0.0, i.getCurrentQuantity()) * Math.max(0L, i.getUnitCostMinor())))
+                .sum();
+        long lowStockCount = ingredients.stream().filter(Ingredient::isLowStock).count();
+
+        long openShifts = shifts.stream().filter(s -> "OPEN".equals(s.getStatus())).count();
+        long closedShifts = shifts.stream().filter(s -> "CLOSED".equals(s.getStatus())).count();
+        long totalOpeningFloat = shifts.stream().mapToLong(CashShift::getOpeningFloatMinor).sum();
+        long totalCashSales = shifts.stream().mapToLong(CashShift::getCashSalesMinor).sum();
+        long totalCashOut = shifts.stream()
+                .flatMap(s -> s.getMovements().stream())
+                .filter(mv -> "CASH_OUT".equals(mv.getType()) || "SAFE_DROP".equals(mv.getType()))
+                .mapToLong(CashShift.CashMovement::getAmountMinor)
+                .sum();
+        long totalExpectedCash = shifts.stream().mapToLong(CashShift::getExpectedCashMinor).sum();
+        long totalCountedCash = shifts.stream().mapToLong(s -> s.getCountedCashMinor() != null ? s.getCountedCashMinor() : 0L).sum();
+        long totalVariance = shifts.stream().mapToLong(s -> s.getVarianceMinor() != null ? s.getVarianceMinor() : 0L).sum();
+
+        Map<String, Object> cashShiftSummary = new LinkedHashMap<>();
+        cashShiftSummary.put("totalShifts", shifts.size());
+        cashShiftSummary.put("openShifts", openShifts);
+        cashShiftSummary.put("closedShifts", closedShifts);
+        cashShiftSummary.put("openingFloatMinor", totalOpeningFloat);
+        cashShiftSummary.put("cashSalesMinor", totalCashSales);
+        cashShiftSummary.put("cashOutMinor", totalCashOut);
+        cashShiftSummary.put("expectedCashMinor", totalExpectedCash);
+        cashShiftSummary.put("countedCashMinor", totalCountedCash);
+        cashShiftSummary.put("varianceMinor", totalVariance);
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("grossSalesMinor", grossSales);
@@ -409,13 +494,27 @@ public class BusinessService {
         out.put("netSalesMinor", netSales);
         out.put("taxCollectedMinor", taxes);
         out.put("serviceChargeMinor", serviceCharges);
+        out.put("deliveryFeeMinor", deliveryFees);
+        out.put("totalOrderValueMinor", totalOrderValueMinor);
+        out.put("billedTotalMinor", billedTotalMinor);
+        out.put("pendingInvoiceBalanceMinor", pendingInvoiceBalanceMinor);
+        out.put("unbilledOrdersMinor", unbilledOrdersMinor);
+        out.put("pendingReceivablesMinor", pendingReceivablesMinor);
+        out.put("grossCollectedPaymentsMinor", grossCollected);
         out.put("collectedPaymentsMinor", collectedPayments);
         out.put("refundsMinor", refundedTotal);
         out.put("recordedExpensesMinor", expensesTotal);
-        out.put("operatingContributionNote", "Gross sales minus discounts, refunds, and recorded branch expenses (excludes unrecorded payroll/rent unless entered as expenses)");
+        out.put("receivedPoSpendMinor", receivedPoSpendMinor);
+        out.put("operatingContributionNote", "Net sales (gross sales minus discounts) minus refunds and recorded branch expenses");
         out.put("operatingSurplusMinor", netSales - refundedTotal - expensesTotal);
         out.put("invoiceCount", invoices.size());
+        out.put("orderCount", validOrders.size());
         out.put("paymentMethodBreakdown", byMethod);
+        out.put("expenseCategoryBreakdown", expenseByCat);
+        out.put("inventoryValuationMinor", inventoryValuationMinor);
+        out.put("lowStockCount", lowStockCount);
+        out.put("ingredientCount", ingredients.size());
+        out.put("cashShiftSummary", cashShiftSummary);
         out.put("currency", "INR");
         return out;
     }

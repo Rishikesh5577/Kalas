@@ -11,6 +11,7 @@ public class Expense extends BaseTenantDocument {
     private long amountMinor;
     private String currency = "INR";
     private String recordedBy;
+    private String referenceId;
     private Instant incurredAt = Instant.now();
 
     public String getCategory() { return category; }
@@ -23,6 +24,8 @@ public class Expense extends BaseTenantDocument {
     public void setCurrency(String currency) { this.currency = currency; }
     public String getRecordedBy() { return recordedBy; }
     public void setRecordedBy(String recordedBy) { this.recordedBy = recordedBy; }
+    public String getReferenceId() { return referenceId; }
+    public void setReferenceId(String referenceId) { this.referenceId = referenceId; }
     public Instant getIncurredAt() { return incurredAt; }
     public void setIncurredAt(Instant incurredAt) { this.incurredAt = incurredAt; }
 }

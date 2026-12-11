@@ -185,9 +185,19 @@ public class MenuTableService {
     }
 
     public FloorSection createSection(TenantPrincipal actor, String branchId, FloorSection req) {
+        if (req.getName() == null || req.getName().isBlank()) {
+            throw ApiException.badRequest("AREA_NAME_REQUIRED", "Area name is required.");
+        }
+        String trimmedName = req.getName().trim();
+        boolean duplicate = sectionRepo.findByTenantIdAndBranchId(actor.tenantId(), branchId).stream()
+                .anyMatch(s -> s.getName() != null && s.getName().trim().equalsIgnoreCase(trimmedName));
+        if (duplicate) {
+            throw ApiException.badRequest("AREA_ALREADY_EXISTS", "An area named '" + trimmedName + "' already exists in this branch.");
+        }
         req.setId(UUID.randomUUID().toString());
         req.setTenantId(actor.tenantId());
         req.setBranchId(branchId);
+        req.setName(trimmedName);
         FloorSection saved = sectionRepo.save(req);
         broadcastTenantUpdate(actor.tenantId(), branchId, "FLOOR_SECTION", saved.getId(), "TableUpdated");
         return saved;
@@ -198,13 +208,33 @@ public class MenuTableService {
     }
 
     public DiningTable createTable(TenantPrincipal actor, String branchId, DiningTable req) {
+        if (req.getTableNumber() == null || req.getTableNumber().isBlank()) {
+            throw ApiException.badRequest("TABLE_NUMBER_REQUIRED", "Table number or name is required.");
+        }
+        String trimmedTable = req.getTableNumber().trim();
+        if (req.getCapacity() < 0) {
+            throw ApiException.badRequest("INVALID_CAPACITY", "Number of chairs must be at least 1.");
+        }
+        if (req.getCapacity() == 0) {
+            req.setCapacity(4);
+        }
+        if (req.getSectionId() == null || req.getSectionId().isBlank()) {
+            throw ApiException.badRequest("AREA_REQUIRED", "Please select an area before adding a table.");
+        }
+        FloorSection sec = sectionRepo.findByIdAndTenantId(req.getSectionId(), actor.tenantId())
+                .orElseThrow(() -> ApiException.badRequest("AREA_NOT_FOUND", "Selected area does not exist."));
+        boolean tableExists = tableRepo.findByTenantIdAndBranchIdOrderByTableNumberAsc(actor.tenantId(), branchId).stream()
+                .anyMatch(t -> Objects.equals(t.getSectionId(), sec.getId())
+                        && t.getTableNumber() != null
+                        && t.getTableNumber().trim().equalsIgnoreCase(trimmedTable));
+        if (tableExists) {
+            throw ApiException.badRequest("TABLE_ALREADY_EXISTS", "Table '" + trimmedTable + "' already exists in " + sec.getName() + ".");
+        }
         req.setId(UUID.randomUUID().toString());
         req.setTenantId(actor.tenantId());
         req.setBranchId(branchId);
-        if (req.getSectionId() != null) {
-            sectionRepo.findByIdAndTenantId(req.getSectionId(), actor.tenantId())
-                    .ifPresent(s -> req.setSectionName(s.getName()));
-        }
+        req.setTableNumber(trimmedTable);
+        req.setSectionName(sec.getName());
         DiningTable saved = tableRepo.save(req);
         broadcastTenantUpdate(actor.tenantId(), branchId, "TABLE", saved.getId(), "TableUpdated");
         return saved;

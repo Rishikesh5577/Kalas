@@ -124,13 +124,13 @@ public class OrderController {
 
     @PatchMapping("/orders/{orderId}/status")
     public ApiResponse<Order> updateStatus(@PathVariable String orderId, @RequestBody UpdateOrderStatusBody body) {
-        TenantPrincipal actor = guard.requireTenantPermission("orders.read_kitchen_status");
+        TenantPrincipal actor = guard.requireAnyTenantPermission("orders.update_status", "orders.read_kitchen_status");
         return ApiResponse.ok(orderService.updateStatus(actor, orderId, body.status(), body.reason()));
     }
 
     @PostMapping("/orders/{orderId}/bill-requests")
     public ApiResponse<Order> requestBill(@PathVariable String orderId) {
-        TenantPrincipal actor = guard.requireTenantPermission("orders.request_bill");
+        TenantPrincipal actor = guard.requireAnyTenantPermission("orders.request_bill", "orders.update_status");
         return ApiResponse.ok(orderService.requestBill(actor, orderId));
     }
 
@@ -146,7 +146,7 @@ public class OrderController {
 
     @PostMapping("/orders/{orderId}/transfer-table")
     public ApiResponse<Order> transferTable(@PathVariable String orderId, @RequestBody TransferTableBody body) {
-        TenantPrincipal actor = guard.requireTenantPermission("orders.transfer_limited");
+        TenantPrincipal actor = guard.requireAnyTenantPermission("orders.transfer_limited", "orders.update_status");
         return ApiResponse.ok(orderService.transferTable(actor, orderId, body.targetTableId(), body.reason()));
     }
 

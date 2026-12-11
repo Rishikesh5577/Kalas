@@ -1,4 +1,4 @@
-import { PageHeader, StatCard, StatusBadge } from '../core/ui';
+import { EmptyState, PageHeader, StatCard, StatusBadge } from '../core/ui';
 import { formatMoneyMinor } from '../core/permissions';
 import type { AuditLogDto, PlatformOverviewDto, TenantDto } from '../core/contracts';
 
@@ -13,7 +13,18 @@ export function OverviewPage({
   auditLogs: AuditLogDto[];
   onRefresh: () => Promise<void>;
 }) {
-  if (!overview) return null;
+  if (!overview) {
+    return (
+      <>
+        <PageHeader title="Platform Overview" subtitle="Cross-tenant health, SaaS subscriptions, and support backlog." />
+        <EmptyState
+          title="Loading or unable to fetch platform metrics"
+          description="Verify platform backend connectivity and click Refresh."
+          action={<button type="button" className="k-btn k-btn-primary" onClick={() => void onRefresh()}>Refresh</button>}
+        />
+      </>
+    );
+  }
 
   return (
     <>

@@ -7,6 +7,7 @@ import java.util.Optional;
 
 public interface CashShiftRepository extends MongoRepository<CashShift, String> {
     List<CashShift> findByTenantIdAndBranchIdOrderByOpenedAtDesc(String tenantId, String branchId);
+    List<CashShift> findByTenantIdOrderByOpenedAtDesc(String tenantId);
     Optional<CashShift> findFirstByTenantIdAndBranchIdAndStatus(String tenantId, String branchId, String status);
     Optional<CashShift> findByIdAndTenantId(String id, String tenantId);
 }

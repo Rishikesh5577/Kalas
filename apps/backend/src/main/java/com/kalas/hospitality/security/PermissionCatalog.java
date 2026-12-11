@@ -55,6 +55,7 @@ public final class PermissionCatalog {
             )),
             Map.entry(CASHIER, List.of(
                     "orders.read_branch", "orders.create", "orders.add_items", "orders.transfer_limited",
+                    "orders.read_kitchen_status", "orders.request_cancel", "orders.request_bill",
                     "billing.read", "billing.create", "billing.print", "billing.reprint", "payments.collect",
                     "cash_shift.open", "cash_shift.close", "discounts.apply_limited",
                     "refunds.request", "tables.read_assigned", "tables.assign", "tables.manage"

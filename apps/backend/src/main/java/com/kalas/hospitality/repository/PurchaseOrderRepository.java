@@ -7,5 +7,6 @@ import java.util.Optional;
 
 public interface PurchaseOrderRepository extends MongoRepository<PurchaseOrder, String> {
     List<PurchaseOrder> findByTenantIdAndBranchIdOrderByCreatedAtDesc(String tenantId, String branchId);
+    List<PurchaseOrder> findByTenantIdOrderByCreatedAtDesc(String tenantId);
     Optional<PurchaseOrder> findByIdAndTenantId(String id, String tenantId);
 }

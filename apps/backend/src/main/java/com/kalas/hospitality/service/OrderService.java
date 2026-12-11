@@ -345,15 +345,18 @@ public class OrderService {
         order.touch();
         order = orderRepo.save(order);
 
-        if ("CANCELLED".equals(newStatus) && order.getTableId() != null) {
-            tableRepo.findByIdAndTenantId(order.getTableId(), actor.tenantId()).ifPresent(t -> {
-                if (orderId.equals(t.getActiveOrderId())) {
-                    t.setStatus("AVAILABLE");
-                    t.setActiveOrderId(null);
-                    t.setOccupiedSince(null);
-                    tableRepo.save(t);
-                }
-            });
+        if ("CANCELLED".equals(newStatus) && !"CANCELLED".equals(oldStatus)) {
+            restoreRecipeIngredientsIfDeducted(order, actor.email());
+            if (order.getTableId() != null) {
+                tableRepo.findByIdAndTenantId(order.getTableId(), actor.tenantId()).ifPresent(t -> {
+                    if (orderId.equals(t.getActiveOrderId())) {
+                        t.setStatus("AVAILABLE");
+                        t.setActiveOrderId(null);
+                        t.setOccupiedSince(null);
+                        tableRepo.save(t);
+                    }
+                });
+            }
         }
         auditService.record(actor, actor.tenantId(), order.getBranchId(), "ORDER_STATUS_UPDATED", "Order", orderId,
                 reason != null ? reason : "Status transition", oldStatus, newStatus);
@@ -603,6 +606,38 @@ public class OrderService {
                         stockMovementRepo.save(mv);
                     });
                 }
+            });
+        }
+    }
+
+    public void restoreRecipeIngredientsIfDeducted(Order order, String actorEmail) {
+        if (order == null || order.getOrderNumber() == null) return;
+        if (stockMovementRepo.existsByTenantIdAndReferenceIdAndMovementType(
+                order.getTenantId(), order.getOrderNumber(), "VOID_RESTORE")) {
+            return;
+        }
+        List<StockMovement> deducted = stockMovementRepo.findByTenantIdAndReferenceIdAndMovementType(
+                order.getTenantId(), order.getOrderNumber(), "ORDER_DEDUCTION");
+        for (StockMovement d : deducted) {
+            double restoreQty = Math.abs(d.getDeltaQuantity());
+            if (restoreQty <= 0) continue;
+            ingredientRepo.findByIdAndTenantId(d.getIngredientId(), order.getTenantId()).ifPresent(ing -> {
+                ing.setCurrentQuantity(ing.getCurrentQuantity() + restoreQty);
+                ing.touch();
+                ingredientRepo.save(ing);
+
+                StockMovement mv = new StockMovement();
+                mv.setTenantId(order.getTenantId());
+                mv.setBranchId(order.getBranchId());
+                mv.setIngredientId(ing.getId());
+                mv.setIngredientName(ing.getName());
+                mv.setMovementType("VOID_RESTORE");
+                mv.setDeltaQuantity(restoreQty);
+                mv.setUnit(ing.getUnit());
+                mv.setReferenceId(order.getOrderNumber());
+                mv.setReason("Stock restored on cancelled order " + order.getOrderNumber());
+                mv.setRecordedBy(actorEmail);
+                stockMovementRepo.save(mv);
             });
         }
     }

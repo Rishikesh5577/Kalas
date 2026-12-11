@@ -47,25 +47,25 @@ public class KitchenController {
 
     @PostMapping("/tickets/{ticketId}/start")
     public ApiResponse<KitchenTicket> start(@PathVariable String ticketId) {
-        TenantPrincipal actor = guard.requireTenantPermission("kitchen.ticket.start");
+        TenantPrincipal actor = guard.requireAnyTenantPermission("kitchen.ticket.start", "kitchen.read", "orders.update_status");
         return ApiResponse.ok(kitchenService.startTicket(actor, ticketId));
     }
 
     @PostMapping("/items/{ticketId}/{lineId}/ready")
     public ApiResponse<KitchenTicket> markItemReady(@PathVariable String ticketId, @PathVariable String lineId) {
-        TenantPrincipal actor = guard.requireTenantPermission("kitchen.item.ready");
+        TenantPrincipal actor = guard.requireAnyTenantPermission("kitchen.item.ready", "kitchen.read", "orders.update_status");
         return ApiResponse.ok(kitchenService.markItemReady(actor, ticketId, lineId));
     }
 
     @PostMapping("/tickets/{ticketId}/complete")
     public ApiResponse<KitchenTicket> complete(@PathVariable String ticketId) {
-        TenantPrincipal actor = guard.requireTenantPermission("kitchen.ticket.complete");
+        TenantPrincipal actor = guard.requireAnyTenantPermission("kitchen.ticket.complete", "kitchen.read", "orders.update_status");
         return ApiResponse.ok(kitchenService.completeTicket(actor, ticketId));
     }
 
     @PostMapping("/tickets/{ticketId}/recall")
     public ApiResponse<KitchenTicket> recall(@PathVariable String ticketId) {
-        TenantPrincipal actor = guard.requireTenantPermission("kitchen.ticket.recall");
+        TenantPrincipal actor = guard.requireAnyTenantPermission("kitchen.ticket.recall", "kitchen.read", "orders.update_status");
         return ApiResponse.ok(kitchenService.recallTicket(actor, ticketId));
     }
 }

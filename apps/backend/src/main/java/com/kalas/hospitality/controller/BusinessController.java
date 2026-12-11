@@ -142,7 +142,7 @@ public class BusinessController {
 
     @GetMapping("/tables/sections")
     public ApiResponse<List<FloorSection>> sections(@RequestParam(required = false) String branchId) {
-        TenantPrincipal actor = guard.requireTenantPermission("tables.read_assigned");
+        TenantPrincipal actor = guard.requireAnyTenantPermission("tables.read_assigned", "tables.manage", "tables.assign");
         String bId = guard.resolveBranchId(actor, branchId);
         return ApiResponse.ok(menuTableService.listSections(actor.tenantId(), bId));
     }
@@ -156,7 +156,7 @@ public class BusinessController {
 
     @GetMapping("/tables")
     public ApiResponse<List<DiningTable>> tables(@RequestParam(required = false) String branchId) {
-        TenantPrincipal actor = guard.requireTenantPermission("tables.read_assigned");
+        TenantPrincipal actor = guard.requireAnyTenantPermission("tables.read_assigned", "tables.manage", "tables.assign");
         String bId = guard.resolveBranchId(actor, branchId);
         return ApiResponse.ok(menuTableService.listTables(actor.tenantId(), bId));
     }
@@ -179,7 +179,7 @@ public class BusinessController {
 
     @PostMapping("/tables/{tableId}/assign")
     public ApiResponse<DiningTable> assignTable(@PathVariable String tableId, @RequestBody AssignTableBody body) {
-        TenantPrincipal actor = guard.requireTenantPermission("tables.assign");
+        TenantPrincipal actor = guard.requireAnyTenantPermission("tables.assign", "tables.manage");
         return ApiResponse.ok(menuTableService.assignTable(
                 actor,
                 tableId,

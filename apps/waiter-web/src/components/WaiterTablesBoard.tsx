@@ -15,7 +15,7 @@ export function WaiterTablesBoard({
 }) {
   const grouped = new Map<string, DiningTableDto[]>();
   for (const t of tables) {
-    const key = t.sectionName || 'Dining Floor';
+    const key = t.sectionName || 'Dining Area';
     const list = grouped.get(key) ?? [];
     list.push(t);
     grouped.set(key, list);
@@ -52,7 +52,7 @@ export function WaiterTablesBoard({
                 >
                   <strong style={{ fontSize: 15 }}>{t.tableNumber}</strong>
                   <span style={{ fontSize: 11, marginTop: 3 }}>
-                    {ord ? formatMoneyMinor(ord.totals.totalMinor) : `${t.capacity} Seats`}
+                    {ord ? formatMoneyMinor(ord.totals.totalMinor) : `${t.capacity} Chairs`}
                   </span>
                   <span style={{ fontSize: 10, opacity: 0.75, marginTop: 2 }}>
                     {ord ? ord.status : t.status}

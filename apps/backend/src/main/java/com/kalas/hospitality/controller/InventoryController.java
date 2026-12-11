@@ -2,12 +2,14 @@ package com.kalas.hospitality.controller;
 
 import com.kalas.hospitality.common.ApiResponse;
 import com.kalas.hospitality.domain.*;
+import com.kalas.hospitality.security.PermissionCatalog;
 import com.kalas.hospitality.security.TenantAccessGuard;
 import com.kalas.hospitality.security.TenantPrincipal;
 import com.kalas.hospitality.service.InventoryProcurementService;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1")
@@ -20,10 +22,19 @@ public class InventoryController {
         this.guard = guard;
     }
 
+    private String resolveBranchOrAll(TenantPrincipal actor, String branchId, boolean allBranches) {
+        if (allBranches && PermissionCatalog.HOTEL_ADMIN.equals(actor.role()) && (branchId == null || branchId.isBlank())) {
+            return null;
+        }
+        return guard.resolveBranchId(actor, branchId);
+    }
+
     @GetMapping("/inventory/summary")
-    public ApiResponse<List<Ingredient>> summary(@RequestParam(required = false) String branchId) {
+    public ApiResponse<List<Ingredient>> summary(
+            @RequestParam(required = false) String branchId,
+            @RequestParam(required = false, defaultValue = "false") boolean allBranches) {
         TenantPrincipal actor = guard.requireAnyTenantPermission("inventory.read", "inventory.manage");
-        String bId = guard.resolveBranchId(actor, branchId);
+        String bId = resolveBranchOrAll(actor, branchId, allBranches);
         return ApiResponse.ok(inventoryService.listIngredients(actor, bId));
     }
 
@@ -34,6 +45,14 @@ public class InventoryController {
         return ApiResponse.ok(inventoryService.createIngredient(actor, bId, req));
     }
 
+    @PatchMapping("/inventory/ingredients/{ingredientId}")
+    public ApiResponse<Ingredient> updateIngredient(
+            @PathVariable String ingredientId,
+            @RequestBody InventoryProcurementService.IngredientPatchRequest req) {
+        TenantPrincipal actor = guard.requireTenantPermission("inventory.manage");
+        return ApiResponse.ok(inventoryService.updateIngredient(actor, ingredientId, req));
+    }
+
     @PostMapping("/inventory/adjustments")
     public ApiResponse<Ingredient> adjustStock(@RequestParam(required = false) String branchId, @RequestBody InventoryProcurementService.StockAdjustRequest req) {
         TenantPrincipal actor = guard.requireAnyTenantPermission("inventory.adjust_limited", "inventory.manage");
@@ -42,9 +61,11 @@ public class InventoryController {
     }
 
     @GetMapping("/inventory/movements")
-    public ApiResponse<List<StockMovement>> movements(@RequestParam(required = false) String branchId) {
+    public ApiResponse<List<StockMovement>> movements(
+            @RequestParam(required = false) String branchId,
+            @RequestParam(required = false, defaultValue = "false") boolean allBranches) {
         TenantPrincipal actor = guard.requireAnyTenantPermission("inventory.read", "inventory.manage");
-        String bId = guard.resolveBranchId(actor, branchId);
+        String bId = resolveBranchOrAll(actor, branchId, allBranches);
         return ApiResponse.ok(inventoryService.listMovements(actor, bId));
     }
 
@@ -60,6 +81,12 @@ public class InventoryController {
         return ApiResponse.ok(inventoryService.saveRecipe(actor, recipe));
     }
 
+    @DeleteMapping("/inventory/recipes/{recipeId}")
+    public ApiResponse<Map<String, Object>> deleteRecipe(@PathVariable String recipeId) {
+        TenantPrincipal actor = guard.requireTenantPermission("inventory.manage");
+        return ApiResponse.ok(inventoryService.deleteRecipe(actor, recipeId));
+    }
+
     @GetMapping("/suppliers")
     public ApiResponse<List<Supplier>> suppliers() {
         TenantPrincipal actor = guard.requireAnyTenantPermission("inventory.read", "inventory.manage");
@@ -73,9 +100,11 @@ public class InventoryController {
     }
 
     @GetMapping("/purchases")
-    public ApiResponse<List<PurchaseOrder>> purchaseOrders(@RequestParam(required = false) String branchId) {
+    public ApiResponse<List<PurchaseOrder>> purchaseOrders(
+            @RequestParam(required = false) String branchId,
+            @RequestParam(required = false, defaultValue = "false") boolean allBranches) {
         TenantPrincipal actor = guard.requireAnyTenantPermission("purchases.request", "purchases.approve");
-        String bId = guard.resolveBranchId(actor, branchId);
+        String bId = resolveBranchOrAll(actor, branchId, allBranches);
         return ApiResponse.ok(inventoryService.listPurchaseOrders(actor, bId));
     }
 
@@ -99,9 +128,11 @@ public class InventoryController {
     }
 
     @GetMapping("/expenses")
-    public ApiResponse<List<Expense>> expenses(@RequestParam(required = false) String branchId) {
+    public ApiResponse<List<Expense>> expenses(
+            @RequestParam(required = false) String branchId,
+            @RequestParam(required = false, defaultValue = "false") boolean allBranches) {
         TenantPrincipal actor = guard.requireAnyTenantPermission("finance.read", "reports.shift.read");
-        String bId = guard.resolveBranchId(actor, branchId);
+        String bId = resolveBranchOrAll(actor, branchId, allBranches);
         return ApiResponse.ok(inventoryService.listExpenses(actor, bId));
     }
 
