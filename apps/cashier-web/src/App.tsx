@@ -14,6 +14,7 @@ import {
   Power,
   RefreshCw,
   Search,
+  ShoppingBag,
   User,
   Utensils,
 } from 'lucide-react';
@@ -575,6 +576,7 @@ export default function App() {
 
   const navItems: Array<{ id: PosScreenView; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'tables', label: 'Table View', icon: <Utensils size={18} /> },
+    { id: 'billing', label: 'Order & Billing', icon: <ShoppingBag size={18} /> },
     { id: 'active', label: 'Active & Hold Orders', icon: <ClipboardList size={18} />, badge: activeOrdersList.length },
     { id: 'kots', label: 'Live Kitchen KOTs', icon: <Flame size={18} />, badge: openKotsCount },
     { id: 'reprints', label: 'Bills, Dues & Refunds', icon: <FileText size={18} />, badge: unpaidBillsCount },
@@ -666,7 +668,12 @@ export default function App() {
                 type="button"
                 className={`pp-snav-item ${view === item.id ? 'active' : ''}`}
                 title={!sidebarExpanded ? (count > 0 ? `${item.label} (${count})` : item.label) : undefined}
-                onClick={() => setView(item.id)}
+                onClick={() => {
+                  if (item.id === 'billing' && !editingOrder && !selectedTableId && cart.length === 0 && orderType === 'DINE_IN') {
+                    setOrderType('TAKEAWAY');
+                  }
+                  setView(item.id);
+                }}
               >
                 {item.icon}
                 {sidebarExpanded ? (
