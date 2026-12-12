@@ -30,7 +30,7 @@
 
 ## Environment & Security Setup
 - **Backend (`apps/backend/.env` and `apps/backend/.env.example`)**:
-  - Update `MONGODB_URI` in `apps/backend/.env` with your MongoDB connection URL (default: `mongodb://localhost:27017/kalas_cloud`).
+  - Update `MONGODB_USERNAME`, `MONGODB_PASSWORD`, `MONGODB_DATABASE`, and `MONGODB_URI` in `apps/backend/.env` with your MongoDB Atlas connection string (`mongodb+srv://...`).
   - Also configures `SERVER_PORT`, `JWT_SECRET`, `JWT_ACCESS_TTL_SECONDS`, `JWT_REFRESH_TTL_DAYS`, strict `CORS_ALLOWED_ORIGINS`, `BACKEND_ENV`, `APP_SEED_ENABLED`, and `APP_SWAGGER_ENABLED`.
   - Keep `.env` files untracked in Git (`.env` and `.env.*` are gitignored while `.env.example` templates are kept).
 - **Web Panels (`apps/*-web/.env` and `apps/*-web/.env.example`)**:
