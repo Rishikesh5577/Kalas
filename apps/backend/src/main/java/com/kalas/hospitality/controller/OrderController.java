@@ -107,12 +107,20 @@ public class OrderController {
         return ApiResponse.ok(updated);
     }
 
-    public record MoveItemsBody(String targetTableId, List<String> lineIds, String reason) {}
+    public record MoveItemsBody(
+            String targetTableId,
+            List<String> lineIds,
+            String targetOrderId,
+            List<Integer> targetChairNumbers,
+            String reason) {}
 
     @PostMapping("/orders/{orderId}/move-items")
     public ApiResponse<Order> moveItems(@PathVariable String orderId, @RequestBody MoveItemsBody body) {
-        TenantPrincipal actor = guard.requireTenantPermission("orders.transfer_limited");
-        return ApiResponse.ok(orderService.moveItemsOrOrder(actor, orderId, body.targetTableId(), body.lineIds(), body.reason()));
+        TenantPrincipal actor = guard.requireAnyTenantPermission("orders.transfer_limited", "orders.update_status");
+        return ApiResponse.ok(orderService.moveItemsOrOrder(
+                actor, orderId, body.targetTableId(), body.lineIds(),
+                body.targetOrderId(), body.targetChairNumbers(), body.reason()
+        ));
     }
 
     @GetMapping({"/orders/live", "/orders/active"})

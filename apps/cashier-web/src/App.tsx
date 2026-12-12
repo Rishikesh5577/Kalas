@@ -1217,13 +1217,31 @@ export default function App() {
             pushToast('Table marked blank / available', 'success');
             await loadData();
           }}
-          onMoveTableOrOrder={async (sourceOrderId, targetTableId) => {
-            await api.post(`/api/v1/orders/${sourceOrderId}/transfer-table`, {
-              targetTableId,
-              reason: 'POS Table Move',
-            });
-            pushToast('Moved KOT / Table successfully', 'success');
-            await loadData();
+          onMoveTableOrOrder={async ({ sourceOrderId, targetTableId, lineIds, targetOrderId, targetChairNumbers, reason }) => {
+            try {
+              const moved = lineIds && lineIds.length > 0
+                ? await api.post<OrderDto>(`/api/v1/orders/${sourceOrderId}/move-items`, {
+                    targetTableId,
+                    lineIds,
+                    targetOrderId: targetOrderId || null,
+                    targetChairNumbers: targetChairNumbers ?? [],
+                    reason: reason || 'POS Move KOT / Items',
+                  })
+                : await api.post<OrderDto>(`/api/v1/orders/${sourceOrderId}/transfer-table`, {
+                    targetTableId,
+                    targetChairNumbers: targetChairNumbers ?? [],
+                    reason: reason || 'POS Table Move',
+                  });
+              if (editingOrderRef.current?.id === sourceOrderId) {
+                setSelectedTableId(moved.tableId ?? targetTableId);
+                setSelectedChairNumbers(moved.chairNumbers ?? []);
+              }
+              pushToast(`Moved to Table ${moved.tableNumber || targetTableId} successfully`, 'success');
+              await loadData();
+            } catch (err) {
+              pushToast(err instanceof Error ? err.message : 'Unable to move KOT / items', 'error');
+              throw err;
+            }
           }}
         />
       )}

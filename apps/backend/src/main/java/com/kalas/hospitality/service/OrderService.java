@@ -554,8 +554,11 @@ public class OrderService {
         order.setTableId(target.getId());
         order.setChairNumbers(chairs);
         order.setTableNumber(tableSeatService.formatTableNumber(target, chairs));
+        order.setRevision(order.getRevision() + 1);
         order.touch();
         order = orderRepo.save(order);
+
+        updateKitchenTicketTables(order);
 
         if (oldTableId != null && !oldTableId.equals(target.getId())) {
             tableRepo.findByIdAndTenantId(oldTableId, actor.tenantId())
@@ -576,10 +579,24 @@ public class OrderService {
             String targetTableId,
             List<String> lineIds,
             String reason) {
+        return moveItemsOrOrder(actor, sourceOrderId, targetTableId, lineIds, null, null, reason);
+    }
+
+    public Order moveItemsOrOrder(
+            TenantPrincipal actor,
+            String sourceOrderId,
+            String targetTableId,
+            List<String> lineIds,
+            String targetOrderId,
+            List<Integer> targetChairNumbers,
+            String reason) {
         if (lineIds == null || lineIds.isEmpty()) {
-            return transferTable(actor, sourceOrderId, targetTableId, reason);
+            return transferTable(actor, sourceOrderId, targetTableId, targetChairNumbers, reason);
         }
         Order source = getAuthorizedOrder(actor, sourceOrderId);
+        if (List.of("PAID", "CANCELLED", "BILLED").contains(source.getStatus())) {
+            throw ApiException.badRequest("ORDER_CLOSED", "Cannot move items from a " + source.getStatus().toLowerCase() + " order.");
+        }
         DiningTable targetTable = tableRepo.findByIdAndTenantId(targetTableId, actor.tenantId())
                 .orElseThrow(() -> ApiException.notFound("TABLE_NOT_FOUND", "Target table not found."));
         if (!source.getBranchId().equals(targetTable.getBranchId())) {
@@ -587,12 +604,31 @@ public class OrderService {
         }
         List<Order.OrderItemSnapshot> toMove = source.getItems().stream()
                 .filter(i -> lineIds.contains(i.getLineId()))
+                .map(i -> copyItemSnapshot(i))
                 .toList();
         if (toMove.isEmpty()) {
             throw ApiException.badRequest("NO_ITEMS_SELECTED", "No matching items selected to move.");
         }
-        if (toMove.size() == source.getItems().size() && (targetTable.getActiveOrderId() == null || targetTable.getActiveOrderId().isBlank())) {
-            return transferTable(actor, sourceOrderId, targetTableId, reason);
+
+        Order targetOrder = null;
+        if (targetOrderId != null && !targetOrderId.isBlank()) {
+            targetOrder = getAuthorizedOrder(actor, targetOrderId);
+            if (!targetTable.getId().equals(targetOrder.getTableId())
+                    || List.of("PAID", "CANCELLED", "BILLED", "HOLD", "DRAFT").contains(targetOrder.getStatus())) {
+                throw ApiException.badRequest("INVALID_TARGET_ORDER", "Selected destination bill is not active on the target table.");
+            }
+        } else if (targetChairNumbers == null || targetChairNumbers.isEmpty()) {
+            List<Order> targetActives = tableSeatService.getActiveOrdersOnTable(actor.tenantId(), source.getBranchId(), targetTable.getId())
+                    .stream()
+                    .filter(o -> !o.getId().equals(source.getId()) && !List.of("PAID", "CANCELLED", "BILLED", "HOLD", "DRAFT").contains(o.getStatus()))
+                    .toList();
+            if (!targetActives.isEmpty()) {
+                targetOrder = targetActives.getFirst();
+            }
+        }
+
+        if (toMove.size() == source.getItems().size() && targetOrder == null) {
+            return transferTable(actor, sourceOrderId, targetTableId, targetChairNumbers, reason);
         }
 
         Branch branch = branchRepo.findByIdAndTenantId(source.getBranchId(), actor.tenantId()).orElse(null);
@@ -602,10 +638,12 @@ public class OrderService {
         if (remaining.isEmpty()) {
             source.setStatus("CANCELLED");
             source.setItems(List.of());
+            source.setTotals(pricingEngine.calculateTotals(List.of(), branch, source.getOrderType(), 0, 0L));
         } else {
             source.setItems(remaining);
-            source.setTotals(pricingEngine.calculateTotals(remaining, branch, source.getOrderType(), source.getDiscountPercentApplied(), 0L));
+            source.setTotals(recalculateOrderTotals(source, branch, remaining));
         }
+        source.setRevision(source.getRevision() + 1);
         source.touch();
         orderRepo.save(source);
         if (remaining.isEmpty() && source.getTableId() != null) {
@@ -613,22 +651,17 @@ public class OrderService {
                     .ifPresent(t -> tableSeatService.syncTableOccupancy(actor.tenantId(), t, false));
         }
 
-        Order targetOrder;
-        if (targetTable.getActiveOrderId() != null && !targetTable.getActiveOrderId().isBlank()) {
-            targetOrder = orderRepo.findByIdAndTenantId(targetTable.getActiveOrderId(), actor.tenantId()).orElse(null);
-        } else {
-            targetOrder = null;
-        }
-        if (targetOrder != null && !List.of("PAID", "CANCELLED", "BILLED").contains(targetOrder.getStatus())) {
+        if (targetOrder != null) {
             List<Order.OrderItemSnapshot> merged = new ArrayList<>(targetOrder.getItems());
             merged.addAll(toMove);
             targetOrder.setItems(merged);
             targetOrder.setRevision(targetOrder.getRevision() + 1);
-            targetOrder.setTotals(pricingEngine.calculateTotals(merged, branch, targetOrder.getOrderType(), targetOrder.getDiscountPercentApplied(), 0L));
+            targetOrder.setTotals(recalculateOrderTotals(targetOrder, branch, merged));
             targetOrder.touch();
             targetOrder = orderRepo.save(targetOrder);
         } else {
-            tableSeatService.validateChairAvailability(targetTable, List.of(), null, null, false);
+            List<Integer> destChairs = tableSeatService.normalizeAndValidateChairs(targetTable, targetChairNumbers);
+            tableSeatService.validateChairAvailability(targetTable, destChairs, null, null, false);
             long seq = orderRepo.countByTenantIdAndBranchId(actor.tenantId(), source.getBranchId()) + 1;
             String orderNum = (branch != null ? branch.getCode() : "BR") + "-" + String.format("%04d", seq);
             targetOrder = new Order();
@@ -637,7 +670,8 @@ public class OrderService {
             targetOrder.setOrderNumber(orderNum);
             targetOrder.setOrderType("DINE_IN");
             targetOrder.setTableId(targetTable.getId());
-            targetOrder.setTableNumber(targetTable.getTableNumber());
+            targetOrder.setChairNumbers(destChairs);
+            targetOrder.setTableNumber(tableSeatService.formatTableNumber(targetTable, destChairs));
             targetOrder.setStatus("CONFIRMED");
             targetOrder.setItems(new ArrayList<>(toMove));
             targetOrder.setTotals(pricingEngine.calculateTotals(toMove, branch, "DINE_IN", 0, 0L));
@@ -647,11 +681,140 @@ public class OrderService {
             targetOrder = orderRepo.save(targetOrder);
             tableSeatService.syncTableOccupancy(actor.tenantId(), targetTable, false);
         }
+
+        moveKitchenTicketItems(source, targetOrder, lineIds);
+
         auditService.record(actor, actor.tenantId(), source.getBranchId(), "ORDER_ITEMS_MOVED", "Order", sourceOrderId,
-                reason != null ? reason : "Moved items to table " + targetTable.getTableNumber(), source.getTableNumber(), targetTable.getTableNumber());
+                reason != null ? reason : "Moved items to table " + targetOrder.getTableNumber(), source.getTableNumber(), targetOrder.getTableNumber());
+        outboxService.recordAndBroadcast(actor.tenantId(), source.getBranchId(), "ORDER", source.getId(), source.getRevision(), "OrderUpdated", "orders",
+                Map.of("orderNumber", source.getOrderNumber(), "status", source.getStatus()));
         outboxService.recordAndBroadcast(actor.tenantId(), source.getBranchId(), "ORDER", targetOrder.getId(), targetOrder.getRevision(), "OrderUpdated", "orders",
                 Map.of("orderNumber", targetOrder.getOrderNumber(), "status", targetOrder.getStatus()));
         return targetOrder;
+    }
+
+    private Order.OrderItemSnapshot copyItemSnapshot(Order.OrderItemSnapshot src) {
+        Order.OrderItemSnapshot copy = new Order.OrderItemSnapshot();
+        copy.setLineId(src.getLineId());
+        copy.setMenuItemId(src.getMenuItemId());
+        copy.setNameSnapshot(src.getNameSnapshot());
+        copy.setVariantName(src.getVariantName());
+        copy.setQuantity(src.getQuantity());
+        copy.setUnitPriceMinor(src.getUnitPriceMinor());
+        copy.setModifierTotalMinor(src.getModifierTotalMinor());
+        copy.setModifiers(src.getModifiers() != null ? new ArrayList<>(src.getModifiers()) : List.of());
+        copy.setStation(src.getStation());
+        copy.setNotes(src.getNotes());
+        copy.setKitchenStatus(src.getKitchenStatus());
+        copy.setTaxRateBps(src.getTaxRateBps());
+        return copy;
+    }
+
+    private void updateKitchenTicketTables(Order order) {
+        for (KitchenTicket kt : ticketRepo.findByTenantIdAndBranchIdAndOrderId(
+                order.getTenantId(), order.getBranchId(), order.getId())) {
+            if ("CANCELLED".equals(kt.getStatus())) continue;
+            kt.setTableNumber(order.getTableNumber());
+            kt.setRevision(kt.getRevision() + 1);
+            kt.touch();
+            KitchenTicket savedKt = ticketRepo.save(kt);
+            outboxService.recordAndBroadcast(
+                    order.getTenantId(), order.getBranchId(), "KITCHEN_TICKET", savedKt.getId(),
+                    savedKt.getRevision(), "KitchenTicketUpdated", "kitchen",
+                    Map.of("ticketNumber", savedKt.getTicketNumber(), "tableNumber", savedKt.getTableNumber() != null ? savedKt.getTableNumber() : "")
+            );
+        }
+    }
+
+    private void moveKitchenTicketItems(Order source, Order targetOrder, List<String> movedLineIds) {
+        List<KitchenTicket> sourceTickets = ticketRepo.findByTenantIdAndBranchIdAndOrderId(
+                source.getTenantId(), source.getBranchId(), source.getId());
+        Map<String, List<KitchenTicket.TicketItem>> movedByStation = new LinkedHashMap<>();
+
+        for (KitchenTicket kt : sourceTickets) {
+            if ("COMPLETED".equals(kt.getStatus()) || "CANCELLED".equals(kt.getStatus())) continue;
+            List<KitchenTicket.TicketItem> keep = new ArrayList<>();
+            boolean changed = false;
+            for (KitchenTicket.TicketItem ti : kt.getItems()) {
+                if (ti.getLineId() != null && movedLineIds.contains(ti.getLineId())) {
+                    changed = true;
+                    String station = kt.getStation() != null ? kt.getStation() : "MAIN_KITCHEN";
+                    movedByStation.computeIfAbsent(station, k -> new ArrayList<>()).add(ti);
+                } else {
+                    keep.add(ti);
+                }
+            }
+            if (!changed) continue;
+            kt.setItems(keep);
+            kt.setRevision(kt.getRevision() + 1);
+            kt.touch();
+            if (keep.isEmpty()) {
+                kt.setStatus("CANCELLED");
+                KitchenTicket saved = ticketRepo.save(kt);
+                outboxService.recordAndBroadcast(
+                        source.getTenantId(), source.getBranchId(), "KITCHEN_TICKET", saved.getId(),
+                        saved.getRevision(), "KitchenTicketCancelled", "kitchen",
+                        Map.of("ticketNumber", saved.getTicketNumber(), "orderNumber", source.getOrderNumber(), "status", "CANCELLED")
+                );
+            } else {
+                KitchenTicket saved = ticketRepo.save(kt);
+                outboxService.recordAndBroadcast(
+                        source.getTenantId(), source.getBranchId(), "KITCHEN_TICKET", saved.getId(),
+                        saved.getRevision(), "KitchenTicketUpdated", "kitchen",
+                        Map.of("ticketNumber", saved.getTicketNumber(), "orderNumber", source.getOrderNumber())
+                );
+            }
+        }
+
+        if (movedByStation.isEmpty()) return;
+
+        List<KitchenTicket> targetExisting = ticketRepo.findByTenantIdAndBranchIdAndOrderId(
+                targetOrder.getTenantId(), targetOrder.getBranchId(), targetOrder.getId());
+        Map<String, Integer> stationTargets = new HashMap<>();
+        stationRepo.findByTenantIdAndBranchId(targetOrder.getTenantId(), targetOrder.getBranchId())
+                .forEach(s -> stationTargets.put(s.getCode(), s.getTargetPrepMinutes()));
+
+        for (Map.Entry<String, List<KitchenTicket.TicketItem>> entry : movedByStation.entrySet()) {
+            KitchenTicket matchingOpen = targetExisting.stream()
+                    .filter(t -> entry.getKey().equals(t.getStation()) && !"COMPLETED".equals(t.getStatus()) && !"CANCELLED".equals(t.getStatus()))
+                    .findFirst()
+                    .orElse(null);
+            if (matchingOpen != null) {
+                List<KitchenTicket.TicketItem> merged = new ArrayList<>(matchingOpen.getItems());
+                merged.addAll(entry.getValue());
+                matchingOpen.setItems(merged);
+                matchingOpen.setTableNumber(targetOrder.getTableNumber());
+                matchingOpen.setRevision(matchingOpen.getRevision() + 1);
+                matchingOpen.touch();
+                KitchenTicket saved = ticketRepo.save(matchingOpen);
+                outboxService.recordAndBroadcast(
+                        targetOrder.getTenantId(), targetOrder.getBranchId(), "KITCHEN_TICKET", saved.getId(),
+                        saved.getRevision(), "KitchenTicketUpdated", "kitchen",
+                        Map.of("ticketNumber", saved.getTicketNumber(), "orderNumber", targetOrder.getOrderNumber())
+                );
+            } else {
+                long count = ticketRepo.countByTenantIdAndBranchId(targetOrder.getTenantId(), targetOrder.getBranchId()) + 1;
+                KitchenTicket created = new KitchenTicket();
+                created.setTenantId(targetOrder.getTenantId());
+                created.setBranchId(targetOrder.getBranchId());
+                created.setOrderId(targetOrder.getId());
+                created.setOrderNumber(targetOrder.getOrderNumber());
+                created.setTicketNumber("KOT-" + String.format("%04d", count));
+                created.setRevision(targetOrder.getRevision());
+                created.setTableNumber(targetOrder.getTableNumber());
+                created.setOrderType(targetOrder.getOrderType());
+                created.setStation(entry.getKey());
+                created.setStatus("PENDING");
+                created.setTargetPrepMinutes(stationTargets.getOrDefault(entry.getKey(), 15));
+                created.setItems(new ArrayList<>(entry.getValue()));
+                KitchenTicket saved = ticketRepo.save(created);
+                outboxService.recordAndBroadcast(
+                        targetOrder.getTenantId(), targetOrder.getBranchId(), "KITCHEN_TICKET", saved.getId(),
+                        saved.getRevision(), "KitchenTicketCreated", "kitchen",
+                        Map.of("ticketNumber", saved.getTicketNumber(), "station", saved.getStation(), "orderNumber", targetOrder.getOrderNumber())
+                );
+            }
+        }
     }
 
     public List<Order> listOrders(TenantPrincipal actor, String branchId, boolean assignedOnly, List<String> statuses) {

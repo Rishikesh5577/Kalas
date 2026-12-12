@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Calendar, QrCode, RefreshCw } from 'lucide-react';
+import { ArrowRightLeft, Calendar, QrCode, RefreshCw } from 'lucide-react';
 import type { DiningTableDto, FloorSectionDto, OrderDto } from './core/contracts';
 import { formatMoneyMinor } from './core/permissions';
 import { Modal } from './core/ui';
@@ -10,6 +10,15 @@ export interface TableDraftSummary {
   chairNumbers: number[];
   totalMinor: number;
   itemCount: number;
+}
+
+export interface MoveKotPayload {
+  sourceOrderId: string;
+  targetTableId: string;
+  lineIds?: string[];
+  targetOrderId?: string;
+  targetChairNumbers?: number[];
+  reason?: string;
 }
 
 export function TableViewScreen({
@@ -43,10 +52,18 @@ export function TableViewScreen({
   onAddTable: (payload: { sectionId: string; tableNumber: string; capacity: number }) => Promise<void>;
   onReserveTable: (tableId: string, payload: { reservationName: string; reservationPhone: string; reservationTime: string; guestCount: number }) => Promise<void>;
   onClearTable: (tableId: string) => Promise<void>;
-  onMoveTableOrOrder: (sourceOrderId: string, targetTableId: string) => Promise<void>;
+  onMoveTableOrOrder: (payload: MoveKotPayload) => Promise<void>;
 }) {
-  const [moveMode, setMoveMode] = useState(false);
-  const [moveSourceOrderId, setMoveSourceOrderId] = useState<string | null>(null);
+  const [moveModalOpen, setMoveModalOpen] = useState(false);
+  const [moveSourceOrderId, setMoveSourceOrderId] = useState('');
+  const [moveScope, setMoveScope] = useState<'FULL' | 'ITEMS'>('FULL');
+  const [moveLineIds, setMoveLineIds] = useState<string[]>([]);
+  const [moveTargetTableId, setMoveTargetTableId] = useState('');
+  const [moveTargetOrderId, setMoveTargetOrderId] = useState('');
+  const [moveTargetChairs, setMoveTargetChairs] = useState<number[]>([]);
+  const [moveReason, setMoveReason] = useState('Guest shifted table');
+  const [moveError, setMoveError] = useState('');
+  const [moveBusy, setMoveBusy] = useState(false);
   const [selectedAreaId, setSelectedAreaId] = useState<string>('ALL');
   const [addTableOpen, setAddTableOpen] = useState(false);
   const [reserveOpen, setReserveOpen] = useState(false);
@@ -170,23 +187,33 @@ export function TableViewScreen({
     return { cls: '', label: `${t.capacity} ${t.capacity === 1 ? 'Chair' : 'Chairs'}`, orders: [], drafts: [] };
   };
 
+  const movableOrders = useMemo(
+    () => orders.filter((o) => !['PAID', 'CANCELLED', 'HOLD', 'DRAFT'].includes(o.status)),
+    [orders]
+  );
+
+  const openMoveDialog = (preferredSourceOrderId?: string) => {
+    const firstOrd =
+      (preferredSourceOrderId ? movableOrders.find((o) => o.id === preferredSourceOrderId) : null) ??
+      movableOrders[0] ??
+      null;
+    const firstTarget =
+      tables.find((t) => t.id !== firstOrd?.tableId && t.status === 'AVAILABLE' && (ordersByTableId.get(t.id) ?? []).length === 0) ??
+      tables.find((t) => t.id !== firstOrd?.tableId) ??
+      tables[0];
+    setMoveSourceOrderId(firstOrd?.id ?? '');
+    setMoveScope('FULL');
+    setMoveLineIds(firstOrd?.items.map((i) => i.lineId) ?? []);
+    setMoveTargetTableId(firstTarget?.id ?? '');
+    setMoveTargetOrderId('');
+    setMoveTargetChairs([]);
+    setMoveReason('Guest shifted table');
+    setMoveError('');
+    setMoveModalOpen(true);
+  };
+
   const handleTileClick = async (t: DiningTableDto) => {
     const state = getVisualState(t);
-    if (moveMode) {
-      if (!moveSourceOrderId) {
-        if (state.orders.length === 0) return;
-        setMoveSourceOrderId(state.orders[0].id);
-        return;
-      }
-      if (state.orders.some((o) => o.id === moveSourceOrderId)) {
-        setMoveSourceOrderId(null);
-        return;
-      }
-      await onMoveTableOrOrder(moveSourceOrderId, t.id);
-      setMoveSourceOrderId(null);
-      setMoveMode(false);
-      return;
-    }
 
     if (t.status === 'PAID' && state.orders.length === 0 && state.drafts.length === 0) {
       await onClearTable(t.id);
@@ -269,18 +296,11 @@ export function TableViewScreen({
         <div className="pp-legend-list">
           <button
             type="button"
-            className={moveMode ? 'pp-btn-red' : 'pp-btn-outline'}
-            style={{ padding: '5px 11px', fontSize: 12 }}
-            onClick={() => {
-              setMoveMode((v) => !v);
-              setMoveSourceOrderId(null);
-            }}
+            className="pp-btn-outline"
+            style={{ padding: '5px 11px', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+            onClick={() => openMoveDialog()}
           >
-            {moveMode
-              ? moveSourceOrderId
-                ? 'Select Target Table...'
-                : 'Pick Running Table to Move'
-              : 'Move KOT / Items'}
+            <ArrowRightLeft size={13} /> Move KOT / Items
           </button>
           <span className="pp-legend-item"><span className="pp-dot" style={{ background: '#f4f5f7' }} /> Blank Table</span>
           <span className="pp-legend-item"><span className="pp-dot" style={{ background: '#93c5fd' }} /> Running Table</span>
@@ -327,12 +347,10 @@ export function TableViewScreen({
             <div className="pp-table-grid">
               {group.tables.map((t) => {
                 const vs = getVisualState(t);
-                const isMoveSource = vs.orders.some((o) => o.id === moveSourceOrderId);
                 const hasFullOrder =
                   vs.orders.some((o) => !o.chairNumbers || o.chairNumbers.length === 0) ||
                   vs.drafts.some((d) => d.chairNumbers.length === 0);
                 const showChairBtn =
-                  !moveMode &&
                   t.capacity > 1 &&
                   !hasFullOrder &&
                   !(t.status === 'PAID' && vs.orders.length === 0 && vs.drafts.length === 0) &&
@@ -340,7 +358,7 @@ export function TableViewScreen({
                 return (
                   <div
                     key={t.id}
-                    className={`pp-table-tile ${vs.cls} ${isMoveSource ? 'move-source' : ''}`}
+                    className={`pp-table-tile ${vs.cls}`}
                     title={t.reservationName ? `Reserved: ${t.reservationName}` : `Table ${t.tableNumber}`}
                   >
                     <button
@@ -768,6 +786,304 @@ export function TableViewScreen({
             Customer Portal URL: http://localhost:5177
           </div>
         </div>
+      </Modal>
+
+      <Modal
+        open={moveModalOpen}
+        title="Move KOT / Items Across Tables"
+        onClose={() => {
+          if (!moveBusy) setMoveModalOpen(false);
+        }}
+      >
+        {movableOrders.length === 0 ? (
+          <div className="k-banner k-banner-warning" style={{ marginBottom: 0 }}>
+            No active running tables or KOT orders found to move right now. Start a table KOT/order first.
+          </div>
+        ) : (() => {
+          const sourceOrder = movableOrders.find((o) => o.id === moveSourceOrderId) ?? movableOrders[0];
+          const targetTable = tables.find((t) => t.id === moveTargetTableId) ?? tables[0];
+          const targetActiveOrders = targetTable
+            ? (ordersByTableId.get(targetTable.id) ?? []).filter((o) => o.id !== sourceOrder.id && o.status !== 'BILLED')
+            : [];
+          const occupiedTargetChairs = new Set<number>();
+          let targetHasFullOrder = false;
+          for (const o of targetActiveOrders) {
+            if (!o.chairNumbers || o.chairNumbers.length === 0) {
+              targetHasFullOrder = true;
+            } else {
+              o.chairNumbers.forEach((c) => occupiedTargetChairs.add(c));
+            }
+          }
+          const canSplitItems = sourceOrder.status !== 'BILLED' && sourceOrder.items.length > 0;
+          const canChooseTargetChairs = Boolean(targetTable && targetTable.capacity > 1 && !targetHasFullOrder && !moveTargetOrderId);
+
+          return (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!sourceOrder || !targetTable) return;
+                setMoveError('');
+                if (moveScope === 'ITEMS' && moveLineIds.length === 0) {
+                  setMoveError('Select at least one item to move.');
+                  return;
+                }
+                if (
+                  sourceOrder.tableId === targetTable.id &&
+                  !moveTargetOrderId &&
+                  moveTargetChairs.length === 0
+                ) {
+                  setMoveError('Choose a different destination table or specific chair(s).');
+                  return;
+                }
+                setMoveBusy(true);
+                try {
+                  const shouldUseMoveItems = moveScope === 'ITEMS' || Boolean(moveTargetOrderId);
+                  await onMoveTableOrOrder({
+                    sourceOrderId: sourceOrder.id,
+                    targetTableId: targetTable.id,
+                    lineIds: shouldUseMoveItems
+                      ? moveScope === 'ITEMS'
+                        ? moveLineIds
+                        : sourceOrder.items.map((i) => i.lineId)
+                      : undefined,
+                    targetOrderId: moveTargetOrderId || undefined,
+                    targetChairNumbers: !moveTargetOrderId && moveTargetChairs.length > 0 ? moveTargetChairs : undefined,
+                    reason: moveReason.trim() || 'POS Move KOT / Items',
+                  });
+                  setMoveModalOpen(false);
+                } catch (err) {
+                  setMoveError(err instanceof Error ? err.message : 'Unable to move KOT / items.');
+                } finally {
+                  setMoveBusy(false);
+                }
+              }}
+            >
+              {moveError && (
+                <div className="k-banner k-banner-warning" style={{ marginBottom: 12, color: '#991b1b', background: '#fef2f2', borderColor: '#fecaca' }}>
+                  {moveError}
+                </div>
+              )}
+
+              <div className="k-field">
+                <label className="k-label">1. Source Running Order / Table</label>
+                <select
+                  className="k-select"
+                  value={sourceOrder.id}
+                  onChange={(e) => {
+                    const nextOrd = movableOrders.find((o) => o.id === e.target.value);
+                    setMoveSourceOrderId(e.target.value);
+                    setMoveLineIds(nextOrd?.items.map((i) => i.lineId) ?? []);
+                    setMoveError('');
+                    if (nextOrd?.status === 'BILLED') setMoveScope('FULL');
+                    if (nextOrd && nextOrd.tableId === moveTargetTableId) {
+                      const alt = tables.find((t) => t.id !== nextOrd.tableId && t.status === 'AVAILABLE')
+                        ?? tables.find((t) => t.id !== nextOrd.tableId);
+                      if (alt) setMoveTargetTableId(alt.id);
+                    }
+                  }}
+                >
+                  {movableOrders.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      Table {o.tableNumber || 'NA'} · {o.orderNumber} · {formatMoneyMinor(o.totals.totalMinor)} ({o.status})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="k-field">
+                <label className="k-label">2. What to Move</label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className={moveScope === 'FULL' ? 'pp-btn-red' : 'pp-btn-outline'}
+                    style={{ flex: 1, justifyContent: 'center' }}
+                    onClick={() => setMoveScope('FULL')}
+                  >
+                    Full KOT / Order ({sourceOrder.items.length} items)
+                  </button>
+                  <button
+                    type="button"
+                    className={moveScope === 'ITEMS' ? 'pp-btn-red' : 'pp-btn-outline'}
+                    style={{ flex: 1, justifyContent: 'center' }}
+                    disabled={!canSplitItems}
+                    title={canSplitItems ? 'Pick specific items to shift/merge' : 'Billed orders move as a whole'}
+                    onClick={() => {
+                      setMoveScope('ITEMS');
+                      if (moveLineIds.length === 0) {
+                        setMoveLineIds(sourceOrder.items.slice(0, 1).map((i) => i.lineId));
+                      }
+                    }}
+                  >
+                    Selected Items Only
+                  </button>
+                </div>
+              </div>
+
+              {moveScope === 'ITEMS' && (
+                <div className="k-field">
+                  <label className="k-label">Pick Items to Move</label>
+                  <div style={{ border: '1px solid #e5e7eb', borderRadius: 6, maxHeight: 165, overflowY: 'auto', padding: 6 }}>
+                    {sourceOrder.items.map((item) => {
+                      const checked = moveLineIds.includes(item.lineId);
+                      return (
+                        <label
+                          key={item.lineId}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            padding: '6px 8px',
+                            borderRadius: 4,
+                            background: checked ? '#fef2f2' : 'transparent',
+                            cursor: 'pointer',
+                            fontSize: 12.5,
+                          }}
+                        >
+                          <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setMoveLineIds((prev) => [...prev, item.lineId]);
+                                } else {
+                                  setMoveLineIds((prev) => prev.filter((id) => id !== item.lineId));
+                                }
+                              }}
+                            />
+                            <span>
+                              <strong>{item.quantity} ×</strong> {item.nameSnapshot}
+                              {item.variantName ? ` (${item.variantName})` : ''}
+                            </span>
+                          </span>
+                          <strong>{formatMoneyMinor((item.unitPriceMinor + item.modifierTotalMinor) * item.quantity)}</strong>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="k-field">
+                <label className="k-label">3. Target Table</label>
+                <select
+                  className="k-select"
+                  value={targetTable?.id ?? ''}
+                  onChange={(e) => {
+                    const tid = e.target.value;
+                    setMoveTargetTableId(tid);
+                    setMoveTargetChairs([]);
+                    setMoveError('');
+                    const nextActives = (ordersByTableId.get(tid) ?? []).filter((o) => o.id !== sourceOrder.id && o.status !== 'BILLED');
+                    if (moveScope === 'ITEMS' && nextActives.length > 0) {
+                      setMoveTargetOrderId(nextActives[0].id);
+                    } else {
+                      setMoveTargetOrderId('');
+                    }
+                  }}
+                >
+                  {tables.map((t) => {
+                    const activeCount = (ordersByTableId.get(t.id) ?? []).filter((o) => o.id !== sourceOrder.id).length;
+                    const tag =
+                      t.id === sourceOrder.tableId
+                        ? 'Current'
+                        : activeCount > 0
+                        ? `Occupied · ${activeCount} bill`
+                        : t.status === 'RESERVED'
+                        ? 'Reserved'
+                        : 'Available';
+                    return (
+                      <option key={t.id} value={t.id}>
+                        Table {t.tableNumber} ({t.sectionName} · {t.capacity} Ch · {tag})
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              {targetActiveOrders.length > 0 && sourceOrder.status !== 'BILLED' && (
+                <div className="k-field">
+                  <label className="k-label">Target Table Action</label>
+                  <select
+                    className="k-select"
+                    value={moveTargetOrderId}
+                    onChange={(e) => setMoveTargetOrderId(e.target.value)}
+                  >
+                    {!targetHasFullOrder && (
+                      <option value="">Create Separate Bill on Free Chair(s)</option>
+                    )}
+                    {targetActiveOrders.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        Merge into {o.orderNumber} ({o.tableNumber || 'Table'} · {formatMoneyMinor(o.totals.totalMinor)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {canChooseTargetChairs && targetTable && (
+                <div className="k-field">
+                  <label className="k-label">Seat Selection on Table {targetTable.tableNumber} (optional — empty = Full Table)</label>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {Array.from({ length: targetTable.capacity }, (_, i) => i + 1).map((ch) => {
+                      const taken = occupiedTargetChairs.has(ch);
+                      const picked = moveTargetChairs.includes(ch);
+                      return (
+                        <button
+                          key={ch}
+                          type="button"
+                          disabled={taken}
+                          onClick={() =>
+                            setMoveTargetChairs((prev) =>
+                              prev.includes(ch) ? prev.filter((x) => x !== ch) : [...prev, ch].sort((a, b) => a - b)
+                            )
+                          }
+                          style={{
+                            padding: '5px 10px',
+                            borderRadius: 5,
+                            fontSize: 12,
+                            fontWeight: 600,
+                            cursor: taken ? 'not-allowed' : 'pointer',
+                            border: picked ? '1.5px solid #d92b2b' : '1px solid #d1d5db',
+                            background: taken ? '#fef9c3' : picked ? '#fef2f2' : '#ffffff',
+                            color: taken ? '#854d0e' : picked ? '#b91c1c' : '#374151',
+                          }}
+                        >
+                          {picked ? '✓ ' : ''}C{ch}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="k-field">
+                <label className="k-label">Note / Reason</label>
+                <input
+                  className="k-input"
+                  value={moveReason}
+                  onChange={(e) => setMoveReason(e.target.value)}
+                  placeholder="Guest shifted table"
+                />
+              </div>
+
+              <div className="k-row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="pp-btn-outline"
+                  disabled={moveBusy}
+                  onClick={() => setMoveModalOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="pp-btn-red" disabled={moveBusy || !targetTable}>
+                  {moveBusy ? 'Moving...' : 'Confirm Move'}
+                </button>
+              </div>
+            </form>
+          );
+        })()}
       </Modal>
     </div>
   );

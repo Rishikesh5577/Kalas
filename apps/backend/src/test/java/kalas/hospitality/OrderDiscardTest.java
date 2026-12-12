@@ -232,4 +232,103 @@ class OrderDiscardTest {
         assertEquals("CANCELLED", ticket.getStatus());
         verify(tableSeatService, atLeast(2)).syncTableOccupancy("ten-1", table, false);
     }
+
+    @Test
+    void transfersOrderUpdatesKitchenTicketTableAndMovesSelectedItemsAcrossTables() {
+        Branch branch = new Branch();
+        branch.setId("br-1");
+        branch.setTenantId("ten-1");
+        branch.setCode("IND");
+        branch.setTaxRateBps(500);
+
+        DiningTable t1 = new DiningTable();
+        t1.setId("tbl-1");
+        t1.setTenantId("ten-1");
+        t1.setBranchId("br-1");
+        t1.setTableNumber("T1");
+        t1.setCapacity(4);
+
+        DiningTable t2 = new DiningTable();
+        t2.setId("tbl-2");
+        t2.setTenantId("ten-1");
+        t2.setBranchId("br-1");
+        t2.setTableNumber("T2");
+        t2.setCapacity(4);
+
+        Order.OrderItemSnapshot item1 = new Order.OrderItemSnapshot();
+        item1.setLineId("l1");
+        item1.setMenuItemId("m1");
+        item1.setNameSnapshot("Paneer Tikka");
+        item1.setQuantity(1);
+        item1.setUnitPriceMinor(34000L);
+        item1.setTaxRateBps(500);
+
+        Order.OrderItemSnapshot item2 = new Order.OrderItemSnapshot();
+        item2.setLineId("l2");
+        item2.setMenuItemId("m2");
+        item2.setNameSnapshot("Lassi");
+        item2.setQuantity(1);
+        item2.setUnitPriceMinor(16000L);
+        item2.setTaxRateBps(500);
+
+        Order order = new Order();
+        order.setId("ord-3");
+        order.setTenantId("ten-1");
+        order.setBranchId("br-1");
+        order.setOrderNumber("IND-0003");
+        order.setOrderType("DINE_IN");
+        order.setStatus("IN_KITCHEN");
+        order.setTableId("tbl-1");
+        order.setTableNumber("T1");
+        order.setItems(List.of(item1, item2));
+
+        KitchenTicket.TicketItem ti1 = new KitchenTicket.TicketItem();
+        ti1.setLineId("l1");
+        ti1.setName("Paneer Tikka");
+        ti1.setQuantity(1);
+
+        KitchenTicket.TicketItem ti2 = new KitchenTicket.TicketItem();
+        ti2.setLineId("l2");
+        ti2.setName("Lassi");
+        ti2.setQuantity(1);
+
+        KitchenTicket kot = new KitchenTicket();
+        kot.setId("kot-3");
+        kot.setOrderId("ord-3");
+        kot.setOrderNumber("IND-0003");
+        kot.setTicketNumber("KOT-0003");
+        kot.setStation("MAIN_KITCHEN");
+        kot.setTableNumber("T1");
+        kot.setStatus("IN_PROGRESS");
+        kot.setItems(List.of(ti1, ti2));
+
+        when(orderRepo.findByIdAndTenantId("ord-3", "ten-1")).thenReturn(Optional.of(order));
+        when(tableRepo.findByIdAndTenantId("tbl-1", "ten-1")).thenReturn(Optional.of(t1));
+        when(tableRepo.findByIdAndTenantId("tbl-2", "ten-1")).thenReturn(Optional.of(t2));
+        when(orderRepo.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(ticketRepo.findByTenantIdAndBranchIdAndOrderId(eq("ten-1"), eq("br-1"), anyString()))
+                .thenAnswer(inv -> "ord-3".equals(inv.getArgument(2)) ? List.of(kot) : List.of());
+        when(ticketRepo.save(any(KitchenTicket.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(tableSeatService.normalizeAndValidateChairs(eq(t2), any())).thenReturn(List.of());
+        when(tableSeatService.formatTableNumber(eq(t2), eq(List.of()))).thenReturn("T2");
+        when(tableSeatService.getActiveOrdersOnTable(eq("ten-1"), eq("br-1"), eq("tbl-2"))).thenReturn(List.of());
+        when(branchRepo.findByIdAndTenantId("br-1", "ten-1")).thenReturn(Optional.of(branch));
+        when(stationRepo.findByTenantIdAndBranchId("ten-1", "br-1")).thenReturn(List.of());
+
+        // Partial item move first (move l2 to T2 -> splits l2 + creates new order/KOT on T2)
+        Order splitTarget = orderService.moveItemsOrOrder(cashier, "ord-3", "tbl-2", List.of("l2"), null, List.of(), "Guest moved Lassi");
+        assertEquals("tbl-2", splitTarget.getTableId());
+        assertEquals(1, splitTarget.getItems().size());
+        assertEquals("l2", splitTarget.getItems().getFirst().getLineId());
+        assertEquals(1, order.getItems().size());
+        assertEquals(1, kot.getItems().size());
+
+        // Full transfer remaining ord-3 from T1 to T2
+        Order moved = orderService.transferTable(cashier, "ord-3", "tbl-2", List.of(), "Shift full table");
+        assertEquals("tbl-2", moved.getTableId());
+        assertEquals("T2", moved.getTableNumber());
+        assertEquals("T2", kot.getTableNumber());
+        verify(tableSeatService).syncTableOccupancy("ten-1", t1, false);
+        verify(tableSeatService, atLeast(2)).syncTableOccupancy("ten-1", t2, false);
+    }
 }
