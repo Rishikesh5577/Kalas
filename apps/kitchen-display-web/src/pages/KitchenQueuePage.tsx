@@ -18,7 +18,7 @@ export function KitchenQueuePage(props: BoardPageProps) {
     <KitchenTicketBoard
       {...props}
       title="Kitchen Queue"
-      tickets={props.tickets.filter((kt) => kt.status !== 'COMPLETED')}
+      tickets={props.tickets.filter((kt) => kt.status !== 'COMPLETED' && kt.status !== 'CANCELLED')}
     />
   );
 }

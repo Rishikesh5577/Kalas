@@ -26,7 +26,7 @@ export function OrderHistoryPage({
               {myOrders.map((o) => (
                 <tr key={o.id}>
                   <td className="k-mono">{o.orderNumber}</td>
-                  <td>{o.orderType}</td>
+                  <td>{o.orderType}{o.tableNumber ? ` · ${o.tableNumber}` : ''}</td>
                   <td>{formatMoneyMinor(o.totals.totalMinor)}</td>
                   <td><StatusBadge status={o.status} /></td>
                   <td className="k-muted">{new Date(o.createdAt).toLocaleString()}</td>

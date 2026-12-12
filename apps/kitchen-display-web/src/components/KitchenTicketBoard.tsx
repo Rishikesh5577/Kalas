@@ -12,7 +12,7 @@ export interface KitchenStationDto {
 }
 
 export function isTicketDelayed(kt: KitchenTicketDto, nowMs: number): boolean {
-  if (kt.status === 'COMPLETED' || kt.status === 'READY') return false;
+  if (kt.status === 'COMPLETED' || kt.status === 'READY' || kt.status === 'CANCELLED') return false;
   return formatElapsedSeconds(kt.createdAt, nowMs).seconds > kt.targetPrepMinutes * 60;
 }
 

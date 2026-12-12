@@ -271,6 +271,7 @@ public class MenuTableService {
                 table.setReservationName(null);
                 table.setReservationPhone(null);
                 table.setReservationTime(null);
+                table.setReservedByCustomerId(null);
             }
         }
         if (guestCount != null) table.setGuestCount(guestCount);

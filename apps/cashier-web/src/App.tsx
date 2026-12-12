@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Banknote,
   BarChart3,
@@ -99,6 +99,31 @@ function defaultOrderMeta(): PosOrderMetaState {
   };
 }
 
+interface PosSlotDraft {
+  orderType: OrderType;
+  tableId: string;
+  chairNumbers: number[];
+  cart: PosCartLine[];
+  meta: PosOrderMetaState;
+}
+
+function buildSlotKey(ot: OrderType, tblId: string, chairs: number[]): string {
+  if (ot !== 'DINE_IN') return ot;
+  if (!tblId) return 'DINE_IN:NA';
+  const sorted = [...chairs].sort((a, b) => a - b);
+  return sorted.length > 0 ? `DINE_IN:${tblId}:${sorted.join(',')}` : `DINE_IN:${tblId}:FULL`;
+}
+
+function loadStoredDrafts(branchId: string): Record<string, PosSlotDraft> {
+  if (!branchId) return {};
+  try {
+    const raw = sessionStorage.getItem(`kalas:cashier:drafts:${branchId}`);
+    return raw ? (JSON.parse(raw) as Record<string, PosSlotDraft>) : {};
+  } catch {
+    return {};
+  }
+}
+
 export default function App() {
   const { api, user, loading, branches, activeBranchId, setActiveBranchId, accessToken, logout } = useAuth();
   const { pushToast } = useToast();
@@ -114,9 +139,94 @@ export default function App() {
 
   const [orderType, setOrderType] = useState<OrderType>('DINE_IN');
   const [selectedTableId, setSelectedTableId] = useState('');
+  const [selectedChairNumbers, setSelectedChairNumbers] = useState<number[]>([]);
   const [editingOrder, setEditingOrder] = useState<OrderDto | null>(null);
-  const [cart, setCart] = useState<PosCartLine[]>([]);
-  const [meta, setMeta] = useState<PosOrderMetaState>(defaultOrderMeta);
+  const [draftsBySlot, setDraftsBySlot] = useState<Record<string, PosSlotDraft>>({});
+
+  const currentSlotKey = buildSlotKey(orderType, selectedTableId, selectedChairNumbers);
+  const currentSlotDraft = draftsBySlot[currentSlotKey];
+  const cart = currentSlotDraft?.cart ?? [];
+  const meta = currentSlotDraft?.meta ?? defaultOrderMeta();
+
+  const viewRef = useRef(view);
+  const orderTypeRef = useRef(orderType);
+  const selectedTableIdRef = useRef(selectedTableId);
+  const selectedChairNumbersRef = useRef(selectedChairNumbers);
+  const editingOrderRef = useRef(editingOrder);
+  const draftsBySlotRef = useRef(draftsBySlot);
+  viewRef.current = view;
+  orderTypeRef.current = orderType;
+  selectedTableIdRef.current = selectedTableId;
+  selectedChairNumbersRef.current = selectedChairNumbers;
+  editingOrderRef.current = editingOrder;
+  draftsBySlotRef.current = draftsBySlot;
+
+  const setCart = useCallback(
+    (updater: PosCartLine[] | ((prev: PosCartLine[]) => PosCartLine[])) => {
+      const slotKey = buildSlotKey(orderTypeRef.current, selectedTableIdRef.current, selectedChairNumbersRef.current);
+      setDraftsBySlot((prev) => {
+        const existing = prev[slotKey];
+        const prevCart = existing?.cart ?? [];
+        const nextCart = typeof updater === 'function' ? updater(prevCart) : updater;
+        const nextMeta = existing?.meta ?? defaultOrderMeta();
+        if (
+          nextCart.length === 0 &&
+          !nextMeta.customerName &&
+          !nextMeta.orderNote &&
+          !nextMeta.assignedWaiterId &&
+          nextMeta.discountPercent === 0 &&
+          !nextMeta.bogoApplied &&
+          !nextMeta.complimentary
+        ) {
+          const copy = { ...prev };
+          delete copy[slotKey];
+          return copy;
+        }
+        return {
+          ...prev,
+          [slotKey]: {
+            orderType: orderTypeRef.current,
+            tableId: selectedTableIdRef.current,
+            chairNumbers: selectedChairNumbersRef.current,
+            cart: nextCart,
+            meta: nextMeta,
+          },
+        };
+      });
+    },
+    []
+  );
+
+  const setMeta = useCallback(
+    (updater: PosOrderMetaState | ((prev: PosOrderMetaState) => PosOrderMetaState)) => {
+      const slotKey = buildSlotKey(orderTypeRef.current, selectedTableIdRef.current, selectedChairNumbersRef.current);
+      setDraftsBySlot((prev) => {
+        const existing = prev[slotKey];
+        const prevMeta = existing?.meta ?? defaultOrderMeta();
+        const nextMeta = typeof updater === 'function' ? updater(prevMeta) : updater;
+        return {
+          ...prev,
+          [slotKey]: {
+            orderType: orderTypeRef.current,
+            tableId: selectedTableIdRef.current,
+            chairNumbers: selectedChairNumbersRef.current,
+            cart: existing?.cart ?? [],
+            meta: nextMeta,
+          },
+        };
+      });
+    },
+    []
+  );
+
+  const clearSlotDraft = useCallback((slotKey: string) => {
+    setDraftsBySlot((prev) => {
+      if (!(slotKey in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[slotKey];
+      return copy;
+    });
+  }, []);
 
   const [categories, setCategories] = useState<MenuCategoryDto[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItemDto[]>([]);
@@ -168,6 +278,33 @@ export default function App() {
       setShifts(shs);
       setSyncStatus(sync);
       setTickets(kts);
+
+      const curEditing = editingOrderRef.current;
+      if (curEditing) {
+        const fresh = ords.find((o) => o.id === curEditing.id);
+        if (!fresh || ['PAID', 'CANCELLED'].includes(fresh.status)) {
+          setEditingOrder(null);
+        } else if (!['HOLD', 'DRAFT'].includes(curEditing.status)) {
+          setEditingOrder(fresh);
+        }
+      } else if (
+        viewRef.current === 'billing' &&
+        orderTypeRef.current === 'DINE_IN' &&
+        selectedTableIdRef.current
+      ) {
+        const wantChairs = [...selectedChairNumbersRef.current].sort((a, b) => a - b).join(',');
+        const matchedLive = ords.find((o) => {
+          if (o.tableId !== selectedTableIdRef.current || ['PAID', 'CANCELLED', 'HOLD'].includes(o.status)) {
+            return false;
+          }
+          const oChairs = [...(o.chairNumbers ?? [])].sort((a, b) => a - b).join(',');
+          return oChairs === wantChairs;
+        });
+        if (matchedLive && !['HOLD', 'DRAFT'].includes(matchedLive.status)) {
+          setEditingOrder(matchedLive);
+        }
+      }
+
       if (user.permissions.includes('staff.read_branch') || user.permissions.includes('tables.assign')) {
         api.get<StaffMemberDto[]>(`/api/v1/staff?branchId=${activeBranchId}`).then(setStaffList).catch(() => {});
       }
@@ -181,10 +318,31 @@ export default function App() {
   }, [loadData]);
 
   useEffect(() => {
+    if (!user || !activeBranchId) return;
+    const id = window.setInterval(() => {
+      void loadData();
+    }, 6000);
+    return () => window.clearInterval(id);
+  }, [activeBranchId, loadData, user]);
+
+  const loadedBranchRef = useRef<string>('');
+
+  useEffect(() => {
     setSelectedTableId('');
+    setSelectedChairNumbers([]);
     setEditingOrder(null);
-    setCart([]);
+    setDraftsBySlot(loadStoredDrafts(activeBranchId));
+    loadedBranchRef.current = activeBranchId;
   }, [activeBranchId]);
+
+  useEffect(() => {
+    if (!activeBranchId || loadedBranchRef.current !== activeBranchId) return;
+    try {
+      sessionStorage.setItem(`kalas:cashier:drafts:${activeBranchId}`, JSON.stringify(draftsBySlot));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [activeBranchId, draftsBySlot]);
 
   useRealtimeBranch({
     accessToken,
@@ -231,12 +389,79 @@ export default function App() {
     );
   }
 
-  const resetOrderDraft = (nextType: OrderType = 'DINE_IN', nextTableId = '') => {
+  const switchOrderSlot = (
+    nextType: OrderType = 'DINE_IN',
+    nextTableId = '',
+    nextChairs: number[] = [],
+    clearTargetDraft = false
+  ) => {
+    const nextKey = buildSlotKey(nextType, nextTableId, nextChairs);
+    if (clearTargetDraft) {
+      clearSlotDraft(nextKey);
+    }
     setOrderType(nextType);
     setSelectedTableId(nextTableId);
+    setSelectedChairNumbers(nextChairs);
     setEditingOrder(null);
-    setCart([]);
-    setMeta(defaultOrderMeta());
+  };
+
+  const resetOrderDraft = (nextType: OrderType = 'DINE_IN', nextTableId = '', nextChairs: number[] = []) => {
+    const curKey = buildSlotKey(orderTypeRef.current, selectedTableIdRef.current, selectedChairNumbersRef.current);
+    clearSlotDraft(curKey);
+    switchOrderSlot(nextType, nextTableId, nextChairs, false);
+  };
+
+  const handleDiscardOrder = async (targetOrder: OrderDto, reason: string, returnToTables = false) => {
+    try {
+      const updated = await api.post<OrderDto>(`/api/v1/orders/${targetOrder.id}/discard`, { reason });
+      const targetSlotKey = buildSlotKey(
+        targetOrder.orderType,
+        targetOrder.tableId ?? '',
+        targetOrder.chairNumbers ?? []
+      );
+      clearSlotDraft(targetSlotKey);
+      if (editingOrderRef.current?.id === targetOrder.id) {
+        setEditingOrder(null);
+      }
+      if (returnToTables) {
+        resetOrderDraft('DINE_IN', '');
+      }
+      await loadData();
+      pushToast(`Discarded order ${updated.orderNumber}`, 'info');
+      if (returnToTables) {
+        setView('tables');
+      }
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to discard order', 'error');
+      throw err;
+    }
+  };
+
+  const handleRemoveKotItem = async (orderId: string, lineId: string, quantity?: number) => {
+    try {
+      const updated = await api.post<OrderDto>(`/api/v1/orders/${orderId}/items/${lineId}/cancel`, {
+        quantity: quantity ?? null,
+        reason: 'Cancelled by cashier from billing terminal',
+      });
+      if (updated.status === 'CANCELLED') {
+        if (editingOrderRef.current?.id === orderId) {
+          setEditingOrder(null);
+        }
+        if (cart.length === 0) {
+          clearSlotDraft(currentSlotKey);
+        }
+        pushToast(`Order ${updated.orderNumber} cancelled & table/seat freed`, 'info');
+      } else {
+        if (editingOrderRef.current?.id === orderId) {
+          setEditingOrder(updated);
+        }
+        pushToast(`Item discarded from ${updated.orderNumber}`, 'info');
+      }
+      await loadData();
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Unable to cancel KOT item', 'error');
+      throw err;
+    }
   };
 
   const getChannelPriceMinor = (item: MenuItemDto, ot: OrderType) => {
@@ -343,9 +568,28 @@ export default function App() {
   };
 
   const loadOrderIntoBilling = (ord: OrderDto, table?: DiningTableDto) => {
+    const targetTableId = table?.id ?? ord.tableId ?? '';
+    const targetChairs = ord.chairNumbers ?? [];
+    const targetKey = buildSlotKey(ord.orderType, targetTableId, targetChairs);
     setOrderType(ord.orderType);
-    setSelectedTableId(table?.id ?? ord.tableId ?? '');
+    setSelectedTableId(targetTableId);
+    setSelectedChairNumbers(targetChairs);
     const isEditableHold = ord.status === 'HOLD' || ord.status === 'DRAFT';
+    const nextMeta: PosOrderMetaState = {
+      ...defaultOrderMeta(),
+      customerName: ord.customerName ?? '',
+      customerPhone: ord.customerPhone ?? '',
+      deliveryAddress: ord.deliveryAddress ?? '',
+      paxCount: ord.paxCount ?? 2,
+      orderNote: ord.orderNote ?? '',
+      assignedWaiterId: ord.assignedWaiterId ?? '',
+      assignedWaiterName: ord.assignedWaiterName ?? '',
+      bogoApplied: Boolean(ord.bogoApplied),
+      complimentary: Boolean(ord.complimentary),
+      loyaltyApplied: ord.loyaltyApplied ?? true,
+      sendFeedbackSms: ord.sendFeedbackSms ?? true,
+    };
+
     if (isEditableHold) {
       const hydrated: PosCartLine[] = ord.items.flatMap<PosCartLine>((snap, idx) => {
         const matchedMenu = menuItems.find((m) => m.id === snap.menuItemId);
@@ -397,25 +641,39 @@ export default function App() {
         }];
       });
       setEditingOrder({ ...ord, items: [] });
-      setCart(hydrated);
+      setDraftsBySlot((prev) => {
+        const existingLocal = prev[targetKey];
+        if (existingLocal && existingLocal.cart.length > 0 && ord.status === 'DRAFT') {
+          return prev;
+        }
+        return {
+          ...prev,
+          [targetKey]: {
+            orderType: ord.orderType,
+            tableId: targetTableId,
+            chairNumbers: targetChairs,
+            cart: hydrated,
+            meta: nextMeta,
+          },
+        };
+      });
     } else {
       setEditingOrder(ord);
-      setCart([]);
+      setDraftsBySlot((prev) => {
+        const existingLocal = prev[targetKey];
+        if (existingLocal) return prev;
+        return {
+          ...prev,
+          [targetKey]: {
+            orderType: ord.orderType,
+            tableId: targetTableId,
+            chairNumbers: targetChairs,
+            cart: [],
+            meta: nextMeta,
+          },
+        };
+      });
     }
-    setMeta({
-      ...defaultOrderMeta(),
-      customerName: ord.customerName ?? '',
-      customerPhone: ord.customerPhone ?? '',
-      deliveryAddress: ord.deliveryAddress ?? '',
-      paxCount: ord.paxCount ?? 2,
-      orderNote: ord.orderNote ?? '',
-      assignedWaiterId: ord.assignedWaiterId ?? '',
-      assignedWaiterName: ord.assignedWaiterName ?? '',
-      bogoApplied: Boolean(ord.bogoApplied),
-      complimentary: Boolean(ord.complimentary),
-      loyaltyApplied: ord.loyaltyApplied ?? true,
-      sendFeedbackSms: ord.sendFeedbackSms ?? true,
-    });
     setView('billing');
   };
 
@@ -431,6 +689,7 @@ export default function App() {
     branchId: activeBranchId,
     orderType,
     tableId: orderType === 'DINE_IN' ? selectedTableId || null : null,
+    chairNumbers: orderType === 'DINE_IN' && selectedTableId ? selectedChairNumbers : [],
     customerName: meta.customerName || null,
     customerPhone: meta.customerPhone || null,
     deliveryAddress: meta.deliveryAddress || null,
@@ -567,7 +826,7 @@ export default function App() {
               invoiceId: invoice.id,
               method: mapPayModeToMethod(meta.payMode),
               amountMinor: remainingMinor,
-              keepTablePaid: action !== 'SAVE',
+              keepTablePaid: false,
             },
             createIdempotencyKey('pay')
           );
@@ -632,7 +891,7 @@ export default function App() {
 
   const holdOrders = orders.filter((o) => o.status === 'HOLD' || o.status === 'DRAFT');
   const activeOrdersList = orders.filter((o) => !['PAID', 'CANCELLED'].includes(o.status));
-  const openKotsCount = tickets.filter((kt) => kt.status !== 'COMPLETED').length;
+  const openKotsCount = tickets.filter((kt) => kt.status !== 'COMPLETED' && kt.status !== 'CANCELLED').length;
   const unpaidBillsCount = invoices.filter(
     (i) => i.status !== 'PAID' && i.status !== 'REFUNDED' && i.status !== 'CREDITED' && i.totalMinor > i.paidMinor
   ).length;
@@ -742,9 +1001,8 @@ export default function App() {
                 className={`pp-snav-item ${view === item.id ? 'active' : ''}`}
                 title={!showFullNav ? (count > 0 ? `${item.label} (${count})` : item.label) : undefined}
                 onClick={() => {
-                  if (item.id === 'billing' && !editingOrder && cart.length === 0) {
-                    setSelectedTableId('');
-                    setOrderType('DINE_IN');
+                  if (item.id === 'billing') {
+                    switchOrderSlot('DINE_IN', '', [], false);
                   }
                   setView(item.id);
                   setMobileDrawerOpen(false);
@@ -829,7 +1087,7 @@ export default function App() {
               className="pp-btn-red"
               style={{ padding: '6px 12px', whiteSpace: 'nowrap', flexShrink: 0 }}
               onClick={() => {
-                resetOrderDraft('DINE_IN', '');
+                switchOrderSlot('DINE_IN', '', [], false);
                 setView('tables');
               }}
             >
@@ -880,36 +1138,68 @@ export default function App() {
           sections={sections}
           tables={tables}
           orders={orders}
+          drafts={Object.entries(draftsBySlot)
+            .filter(([, d]) => d.orderType === 'DINE_IN' && Boolean(d.tableId) && d.cart.length > 0)
+            .map(([slotKey, d]) => ({
+              slotKey,
+              tableId: d.tableId,
+              chairNumbers: d.chairNumbers,
+              itemCount: d.cart.reduce((s, l) => s + l.quantity, 0),
+              totalMinor: d.cart.reduce((s, l) => s + l.unitPriceMinor * l.quantity, 0),
+            }))}
           canAddTable={user.permissions.includes('tables.manage')}
           onRefresh={loadData}
-          onSelectBlankTable={(t) => {
-            resetOrderDraft('DINE_IN', t.id);
-            if (t.status === 'RESERVED') {
-              setMeta((prev) => ({
-                ...prev,
-                customerName: t.reservationName ?? '',
-                customerPhone: t.reservationPhone ?? '',
-                paxCount: t.guestCount ?? t.capacity ?? 2,
-              }));
+          onSelectBlankTable={(t, chairs) => {
+            const seatList = chairs ?? [];
+            const key = buildSlotKey('DINE_IN', t.id, seatList);
+            const existingDraft = draftsBySlotRef.current[key];
+            switchOrderSlot('DINE_IN', t.id, seatList, false);
+            if (!existingDraft) {
+              if (t.status === 'RESERVED') {
+                setDraftsBySlot((prev) => ({
+                  ...prev,
+                  [key]: {
+                    orderType: 'DINE_IN',
+                    tableId: t.id,
+                    chairNumbers: seatList,
+                    cart: [],
+                    meta: {
+                      ...defaultOrderMeta(),
+                      customerName: t.reservationName ?? '',
+                      customerPhone: t.reservationPhone ?? '',
+                      paxCount: seatList.length > 0 ? seatList.length : (t.guestCount ?? t.capacity ?? 2),
+                    },
+                  },
+                }));
+              } else if (seatList.length > 0) {
+                setDraftsBySlot((prev) => ({
+                  ...prev,
+                  [key]: {
+                    orderType: 'DINE_IN',
+                    tableId: t.id,
+                    chairNumbers: seatList,
+                    cart: [],
+                    meta: {
+                      ...defaultOrderMeta(),
+                      paxCount: seatList.length,
+                    },
+                  },
+                }));
+              }
             }
             setView('billing');
           }}
           onSelectActiveOrder={(ord, tbl) => loadOrderIntoBilling(ord, tbl)}
           onStartDineInNA={() => {
-            if (editingOrder) {
-              resetOrderDraft('DINE_IN', '');
-            } else {
-              setOrderType('DINE_IN');
-              setSelectedTableId('');
-            }
+            switchOrderSlot('DINE_IN', '', [], false);
             setView('billing');
           }}
           onStartDelivery={() => {
-            resetOrderDraft('DELIVERY', '');
+            switchOrderSlot('DELIVERY', '', [], false);
             setView('billing');
           }}
           onStartPickUp={() => {
-            resetOrderDraft('TAKEAWAY', '');
+            switchOrderSlot('TAKEAWAY', '', [], false);
             setView('billing');
           }}
           onAddTable={async (payload) => {
@@ -945,26 +1235,55 @@ export default function App() {
           tables={tables}
           staff={derivedWaiters}
           selectedTableId={selectedTableId}
+          selectedChairNumbers={selectedChairNumbers}
           orderType={orderType}
           editingOrder={editingOrder}
           cart={cart}
           meta={meta}
-          onSelectOrderType={(ot) => setOrderType(ot)}
+          onSelectOrderType={(ot) => {
+            if (ot === orderType) return;
+            if (!editingOrder && !selectedTableId && cart.length > 0) {
+              const targetKey = buildSlotKey(ot, '', []);
+              const prevKey = currentSlotKey;
+              setDraftsBySlot((prev) => {
+                if (prev[targetKey]?.cart.length) return prev;
+                const copy = { ...prev };
+                copy[targetKey] = {
+                  orderType: ot,
+                  tableId: '',
+                  chairNumbers: [],
+                  cart,
+                  meta,
+                };
+                delete copy[prevKey];
+                return copy;
+              });
+            }
+            setOrderType(ot);
+          }}
           onOpenTableView={() => setView('tables')}
           onPickItem={handlePickItem}
           onPickVariant={handlePickVariant}
           onOpenCustomize={(item) => setModalItem(item)}
-          onUpdateQty={(lineId, delta) =>
-            setCart((prev) =>
-              prev
-                .map((l) => (l.id === lineId ? { ...l, quantity: l.quantity + delta } : l))
-                .filter((l) => l.quantity > 0)
-            )
-          }
-          onRemoveLine={(lineId) => setCart((prev) => prev.filter((l) => l.id !== lineId))}
+          onUpdateQty={(lineId, delta) => {
+            const next = cart
+              .map((l) => (l.id === lineId ? { ...l, quantity: l.quantity + delta } : l))
+              .filter((l) => l.quantity > 0);
+            setCart(next);
+            if (next.length === 0 && editingOrder && ['HOLD', 'DRAFT'].includes(editingOrder.status)) {
+              void handleDiscardOrder(editingOrder, 'Removed last item from Hold order', false);
+            }
+          }}
+          onRemoveLine={(lineId) => {
+            const next = cart.filter((l) => l.id !== lineId);
+            setCart(next);
+            if (next.length === 0 && editingOrder && ['HOLD', 'DRAFT'].includes(editingOrder.status)) {
+              void handleDiscardOrder(editingOrder, 'Removed last item from Hold order', false);
+            }
+          }}
           onUpdateMeta={(patch) => setMeta((prev) => ({ ...prev, ...patch }))}
           onSubmitAction={handlePosSubmitAction}
-          onClearDraft={() => resetOrderDraft('DINE_IN', '')}
+          onRemoveKotItem={handleRemoveKotItem}
         />
       )}
 
@@ -986,7 +1305,7 @@ export default function App() {
                 amountMinor: t.amountMinor,
                 providerReference: t.providerReference,
               })),
-              keepTablePaid: postAction !== 'NEW_ORDER',
+              keepTablePaid: false,
             });
             const refreshed = await api.get<InvoiceDto[]>(`/api/v1/bills?branchId=${activeBranchId}`);
             const updatedInv = refreshed.find((i) => i.id === selectedInvoice.id) ?? selectedInvoice;
@@ -1016,6 +1335,7 @@ export default function App() {
             setView('part-payment');
           }}
           onPrintTarget={setPrintTarget}
+          onDiscardOrder={(ord, reason) => handleDiscardOrder(ord, reason, false)}
           onReload={loadData}
           pushToast={pushToast}
         />

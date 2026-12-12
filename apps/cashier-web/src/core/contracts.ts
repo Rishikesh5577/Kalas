@@ -37,7 +37,7 @@ export type OrderStatus =
   | 'PAID'
   | 'CANCELLED';
 
-export type KitchenTicketStatus = 'PENDING' | 'IN_PROGRESS' | 'READY' | 'COMPLETED' | 'RECALLED';
+export type KitchenTicketStatus = 'PENDING' | 'IN_PROGRESS' | 'READY' | 'COMPLETED' | 'RECALLED' | 'CANCELLED';
 export type KitchenItemStatus = 'PENDING' | 'IN_PROGRESS' | 'READY';
 export type TableStatus = 'AVAILABLE' | 'OCCUPIED' | 'RESERVED' | 'CLEANING' | 'BILL_REQUESTED' | 'PAID';
 export type PaymentMethod = 'CASH' | 'UPI' | 'CARD' | 'GATEWAY' | 'LOYALTY' | 'WALLET' | 'OTHER' | 'DUE';
@@ -388,6 +388,7 @@ export interface OrderDto {
   orderType: OrderType;
   tableId?: string | null;
   tableNumber?: string | null;
+  chairNumbers?: number[];
   customerId?: string | null;
   customerName?: string | null;
   status: OrderStatus;

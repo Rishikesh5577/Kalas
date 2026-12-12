@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowRightLeft, Printer, Receipt, Search, XCircle } from 'lucide-react';
+import { ArrowRightLeft, Printer, Receipt, Search, Trash2 } from 'lucide-react';
 import { EmptyState, Modal, PageHeader, StatCard, StatusBadge } from '../core/ui';
 import type { KalasApiClient } from '../core/api';
 import { formatMoneyMinor } from '../core/permissions';
@@ -17,6 +17,7 @@ export function ActiveOrdersPage({
   onOpenOrder,
   onOpenSplitPayment,
   onPrintTarget,
+  onDiscardOrder,
   onReload,
   pushToast,
 }: {
@@ -28,6 +29,7 @@ export function ActiveOrdersPage({
   onOpenOrder: (order: OrderDto) => void;
   onOpenSplitPayment: (invoice: InvoiceDto) => void;
   onPrintTarget: (target: PrintPreviewTarget) => void;
+  onDiscardOrder: (order: OrderDto, reason: string) => Promise<void>;
   onReload: () => Promise<void>;
   pushToast: (msg: string, kind?: 'info' | 'success' | 'error') => void;
 }) {
@@ -36,8 +38,8 @@ export function ActiveOrdersPage({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [moveOrder, setMoveOrder] = useState<OrderDto | null>(null);
   const [targetTableId, setTargetTableId] = useState('');
-  const [voidOrder, setVoidOrder] = useState<OrderDto | null>(null);
-  const [voidReason, setVoidReason] = useState('Wrong punch / Customer cancelled');
+  const [discardTarget, setDiscardTarget] = useState<OrderDto | null>(null);
+  const [discardReason, setDiscardReason] = useState('Customer cancelled / Wrong punch');
 
   const holdCount = useMemo(() => activeOrdersList.filter((o) => o.status === 'HOLD' || o.status === 'DRAFT').length, [activeOrdersList]);
   const readyCount = useMemo(() => activeOrdersList.filter((o) => o.status === 'READY' || o.status === 'SERVED').length, [activeOrdersList]);
@@ -196,31 +198,18 @@ export function ActiveOrdersPage({
                               <ArrowRightLeft size={12} /> Move
                             </button>
                           )}
-                          {isActiveOrRunning && o.status !== 'BILLED' && (
+                          {!['BILLED', 'PAID', 'CANCELLED'].includes(o.status) && (
                             <button
                               type="button"
                               className="pp-btn-outline"
-                              style={{ padding: '5px 10px', fontSize: 12, color: '#dc2626', borderColor: '#fca5a5' }}
+                              style={{ padding: '5px 10px', fontSize: 12, color: '#dc2626', borderColor: '#fca5a5', background: '#fef2f2' }}
+                              disabled={busyId === o.id}
                               onClick={() => {
-                                setVoidOrder(o);
-                                setVoidReason('Wrong punch / Customer cancelled');
+                                setDiscardTarget(o);
+                                setDiscardReason('Customer cancelled at counter');
                               }}
                             >
-                              <XCircle size={12} /> Void Req
-                            </button>
-                          )}
-                          {(o.status === 'HOLD' || o.status === 'DRAFT') && (
-                            <button
-                              type="button"
-                              className="pp-btn-outline"
-                              style={{ padding: '5px 10px', fontSize: 12 }}
-                              onClick={async () => {
-                                await api.delete(`/api/v1/orders/${o.id}/hold`);
-                                pushToast(`Discarded Hold order ${o.orderNumber}`, 'info');
-                                await onReload();
-                              }}
-                            >
-                              Discard
+                              <Trash2 size={12} /> Discard
                             </button>
                           )}
                         </div>
@@ -277,35 +266,46 @@ export function ActiveOrdersPage({
         )}
       </Modal>
 
-      {/* Request Cancel / Void Approval Modal */}
-      <Modal open={Boolean(voidOrder)} title={`Request Void / Cancel — ${voidOrder?.orderNumber ?? ''}`} onClose={() => setVoidOrder(null)}>
-        {voidOrder && (
+      {/* Direct Cashier Discard / Cancel Order Modal */}
+      <Modal
+        open={Boolean(discardTarget)}
+        title={`Discard Order — ${discardTarget?.orderNumber ?? ''}`}
+        onClose={() => {
+          if (busyId !== discardTarget?.id) setDiscardTarget(null);
+        }}
+      >
+        {discardTarget && (
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              setBusyId(voidOrder.id);
+              setBusyId(discardTarget.id);
               try {
-                await api.post(`/api/v1/orders/${voidOrder.id}/cancel-requests`, { reason: voidReason.trim() });
-                pushToast(`Void request for ${voidOrder.orderNumber} sent to Manager/Owner`, 'success');
-                setVoidOrder(null);
-                await onReload();
-              } catch (err) {
-                pushToast(err instanceof Error ? err.message : 'Unable to request void', 'error');
+                await onDiscardOrder(discardTarget, discardReason.trim());
+                setDiscardTarget(null);
               } finally {
                 setBusyId(null);
               }
             }}
           >
             <div className="k-banner k-banner-warning">
-              Submitted void requests appear in Hotel Manager &amp; Owner Approvals Queue before stock &amp; table are reversed.
+              This immediately cancels order <strong>{discardTarget.orderNumber}</strong> ({discardTarget.status}), cancels pending kitchen KOTs, restores recipe stock, and frees the table/chair.
             </div>
             <div className="k-field">
-              <label className="k-label">Reason for Cancellation / Void</label>
-              <input className="k-input" required value={voidReason} onChange={(e) => setVoidReason(e.target.value)} />
+              <label className="k-label">Reason for Discard / Cancellation</label>
+              <input className="k-input" required value={discardReason} onChange={(e) => setDiscardReason(e.target.value)} />
             </div>
             <div className="k-row" style={{ justifyContent: 'flex-end' }}>
-              <button type="button" className="pp-btn-outline" onClick={() => setVoidOrder(null)}>Cancel</button>
-              <button type="submit" className="pp-btn-red" disabled={busyId === voidOrder.id}>Send Void Request</button>
+              <button
+                type="button"
+                className="pp-btn-outline"
+                disabled={busyId === discardTarget.id}
+                onClick={() => setDiscardTarget(null)}
+              >
+                Keep Order
+              </button>
+              <button type="submit" className="pp-btn-red" disabled={busyId === discardTarget.id}>
+                {busyId === discardTarget.id ? 'Discarding...' : 'Confirm Discard'}
+              </button>
             </div>
           </form>
         )}

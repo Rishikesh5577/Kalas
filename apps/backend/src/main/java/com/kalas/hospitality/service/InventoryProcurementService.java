@@ -24,6 +24,8 @@ public class InventoryProcurementService {
     private final RefundRecordRepository refundRepo;
     private final HotelSettingsRepository hotelRepo;
     private final MenuItemRepository menuItemRepo;
+    private final KitchenTicketRepository ticketRepo;
+    private final TableSeatService tableSeatService;
     private final AuditService auditService;
     private final OutboxService outboxService;
 
@@ -41,6 +43,8 @@ public class InventoryProcurementService {
             DiningTableRepository tableRepo,
             HotelSettingsRepository hotelRepo,
             MenuItemRepository menuItemRepo,
+            KitchenTicketRepository ticketRepo,
+            TableSeatService tableSeatService,
             AuditService auditService,
             OutboxService outboxService) {
         this.ingredientRepo = ingredientRepo;
@@ -56,6 +60,8 @@ public class InventoryProcurementService {
         this.tableRepo = tableRepo;
         this.hotelRepo = hotelRepo;
         this.menuItemRepo = menuItemRepo;
+        this.ticketRepo = ticketRepo;
+        this.tableSeatService = tableSeatService;
         this.auditService = auditService;
         this.outboxService = outboxService;
     }
@@ -414,16 +420,30 @@ public class InventoryProcurementService {
                             });
                         }
                     }
-                    if (o.getTableId() != null) {
-                        tableRepo.findByIdAndTenantId(o.getTableId(), actor.tenantId()).ifPresent(t -> {
-                            if (o.getId().equals(t.getActiveOrderId())) {
-                                t.setStatus("AVAILABLE");
-                                t.setActiveOrderId(null);
-                                t.setOccupiedSince(null);
-                                tableRepo.save(t);
-                            }
-                        });
+                    for (KitchenTicket kt : ticketRepo.findByTenantIdAndBranchIdAndOrderId(
+                            o.getTenantId(), o.getBranchId(), o.getId())) {
+                        if (!"COMPLETED".equals(kt.getStatus()) && !"CANCELLED".equals(kt.getStatus())) {
+                            kt.setStatus("CANCELLED");
+                            kt.touch();
+                            KitchenTicket savedKt = ticketRepo.save(kt);
+                            outboxService.recordAndBroadcast(
+                                    o.getTenantId(), o.getBranchId(), "KITCHEN_TICKET", savedKt.getId(),
+                                    savedKt.getRevision(), "KitchenTicketCancelled", "kitchen",
+                                    Map.of(
+                                            "ticketNumber", savedKt.getTicketNumber(),
+                                            "station", savedKt.getStation() != null ? savedKt.getStation() : "MAIN_KITCHEN",
+                                            "orderNumber", o.getOrderNumber(),
+                                            "status", "CANCELLED"
+                                    )
+                            );
+                        }
                     }
+                    if (o.getTableId() != null) {
+                        tableRepo.findByIdAndTenantId(o.getTableId(), actor.tenantId())
+                                .ifPresent(t -> tableSeatService.syncTableOccupancy(actor.tenantId(), t, false));
+                    }
+                    outboxService.recordAndBroadcast(o.getTenantId(), o.getBranchId(), "ORDER", o.getId(), o.getRevision(),
+                            "OrderStatusChanged", "orders", Map.of("orderNumber", o.getOrderNumber(), "status", "CANCELLED"));
                 });
             } else if ("REFUND".equals(req.getType())) {
                 refundRepo.findByIdAndTenantId(req.getTargetId(), actor.tenantId()).ifPresent(r -> {

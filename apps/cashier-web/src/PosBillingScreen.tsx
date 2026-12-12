@@ -64,6 +64,7 @@ export function PosBillingScreen({
   tables,
   staff,
   selectedTableId,
+  selectedChairNumbers = [],
   orderType,
   editingOrder,
   cart,
@@ -77,13 +78,14 @@ export function PosBillingScreen({
   onRemoveLine,
   onUpdateMeta,
   onSubmitAction,
-  onClearDraft,
+  onRemoveKotItem,
 }: {
   categories: MenuCategoryDto[];
   menuItems: MenuItemDto[];
   tables: DiningTableDto[];
   staff: StaffMemberDto[];
   selectedTableId: string;
+  selectedChairNumbers?: number[];
   orderType: OrderType;
   editingOrder: OrderDto | null;
   cart: PosCartLine[];
@@ -97,7 +99,7 @@ export function PosBillingScreen({
   onRemoveLine: (lineId: string) => void;
   onUpdateMeta: (patch: Partial<PosOrderMetaState>) => void;
   onSubmitAction: (action: PosSubmitAction) => Promise<void>;
-  onClearDraft: () => void;
+  onRemoveKotItem?: (orderId: string, lineId: string, quantity?: number) => Promise<void>;
 }) {
   const [selectedCat, setSelectedCat] = useState<string>('FAVORITES');
   const [searchText, setSearchText] = useState('');
@@ -109,6 +111,7 @@ export function PosBillingScreen({
   const [noteModal, setNoteModal] = useState(false);
   const [waiterModal, setWaiterModal] = useState(false);
   const [discountModal, setDiscountModal] = useState(false);
+  const [removingLineId, setRemovingLineId] = useState<string | null>(null);
 
   const searchRef = useRef<HTMLInputElement>(null);
   const cartLinesRef = useRef<HTMLDivElement>(null);
@@ -497,13 +500,31 @@ export function PosBillingScreen({
         </div>
 
         <div className="pp-meta-strip">
-          <button type="button" className="pp-meta-btn" onClick={onOpenTableView} title="Switch Table">
+          <button
+            type="button"
+            className="pp-meta-btn"
+            onClick={onOpenTableView}
+            title={
+              selectedTable && selectedChairNumbers.length > 0
+                ? `Table ${selectedTable.tableNumber} · Chairs: ${selectedChairNumbers.map((c) => `C${c}`).join(', ')} (Click to switch)`
+                : 'Switch Table'
+            }
+          >
             <Utensils size={14} />
             <strong style={{ color: '#d92b2b' }}>
               {orderType === 'DINE_IN'
-                ? (selectedTable ? selectedTable.tableNumber : (editingOrder?.tableNumber || 'NA'))
+                ? (selectedTable
+                    ? selectedTable.tableNumber
+                    : (editingOrder?.tableNumber || 'NA'))
                 : (orderType === 'TAKEAWAY' ? 'Pick Up' : 'Delivery')}
             </strong>
+            {orderType === 'DINE_IN' && selectedTable && selectedChairNumbers.length > 0 && (
+              <span style={{ fontSize: 10, fontWeight: 700, color: '#d92b2b', lineHeight: 1 }}>
+                {selectedChairNumbers.length === 1
+                  ? `(C${selectedChairNumbers[0]})`
+                  : `(C${selectedChairNumbers[0]}...)`}
+              </span>
+            )}
           </button>
           <button type="button" className="pp-meta-btn" onClick={() => setCustomerModal(true)} title="Guest Details">
             <User size={15} />
@@ -526,32 +547,6 @@ export function PosBillingScreen({
           </div>
         </div>
 
-        {editingOrder && (
-          <div
-            style={{
-              background: '#eff6ff',
-              borderBottom: '1px solid #bfdbfe',
-              padding: '6px 10px',
-              fontSize: 12,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              flexShrink: 0,
-            }}
-          >
-            <span>
-              Active Order: <strong>{editingOrder.orderNumber}</strong> ({editingOrder.status})
-            </span>
-            <button
-              type="button"
-              style={{ border: 'none', background: 'transparent', color: '#dc2626', fontWeight: 700, cursor: 'pointer', fontSize: 11.5 }}
-              onClick={onClearDraft}
-            >
-              Clear / New
-            </button>
-          </div>
-        )}
-
         <div className="pp-cart-header-row">
           <span>Items</span>
           <span style={{ textAlign: 'center' }}>Qty.</span>
@@ -561,14 +556,40 @@ export function PosBillingScreen({
         <div className="pp-cart-lines" ref={cartLinesRef}>
           {editingOrder && editingOrder.items.map((snap) => {
             const isAddonSnap = snap.unitPriceMinor === 0 && Boolean(snap.variantName?.startsWith('Extra · '));
+            const canCancelKotLine = Boolean(
+              onRemoveKotItem && !['BILLED', 'PAID', 'CANCELLED'].includes(editingOrder.status)
+            );
             return (
-              <div key={snap.lineId} className="pp-cart-row" style={{ background: '#fafafa', opacity: 0.9 }}>
-                <span className="k-badge k-badge-info" style={{ padding: '2px 4px', fontSize: 9 }}>KOT</span>
+              <div key={snap.lineId} className="pp-cart-row" style={{ background: '#fafafa', opacity: removingLineId === snap.lineId ? 0.55 : 0.95 }}>
+                {canCancelKotLine ? (
+                  <button
+                    type="button"
+                    className="pp-remove-x"
+                    disabled={removingLineId === snap.lineId}
+                    title={`Discard / cancel ${snap.nameSnapshot}`}
+                    onClick={async () => {
+                      if (!onRemoveKotItem || removingLineId) return;
+                      setRemovingLineId(snap.lineId);
+                      try {
+                        await onRemoveKotItem(editingOrder.id, snap.lineId, snap.quantity);
+                      } finally {
+                        setRemovingLineId(null);
+                      }
+                    }}
+                  >
+                    ×
+                  </button>
+                ) : (
+                  <span className="k-badge k-badge-info" style={{ padding: '2px 4px', fontSize: 9 }}>KOT</span>
+                )}
                 <div>
                   <div style={{ fontWeight: 600 }}>
                     {isAddonSnap
                       ? snap.nameSnapshot
                       : `${snap.nameSnapshot}${snap.variantName ? ` (${snap.variantName})` : ''}`}
+                    <span className="k-badge k-badge-info" style={{ padding: '1px 5px', fontSize: 9, marginLeft: 6, verticalAlign: 'middle' }}>
+                      KOT
+                    </span>
                   </div>
                   {isAddonSnap ? (
                     <div style={{ fontSize: 11, color: '#6b7280' }}>
@@ -580,7 +601,31 @@ export function PosBillingScreen({
                     )
                   )}
                 </div>
-                <div style={{ textAlign: 'center', fontWeight: 700 }}>{snap.quantity}</div>
+                {canCancelKotLine ? (
+                  <div style={{ display: 'flex', justifyContent: 'center' }}>
+                    <div className="pp-qty-step">
+                      <button
+                        type="button"
+                        disabled={removingLineId === snap.lineId}
+                        title={`Cancel 1 × ${snap.nameSnapshot}`}
+                        onClick={async () => {
+                          if (!onRemoveKotItem || removingLineId) return;
+                          setRemovingLineId(snap.lineId);
+                          try {
+                            await onRemoveKotItem(editingOrder.id, snap.lineId, 1);
+                          } finally {
+                            setRemovingLineId(null);
+                          }
+                        }}
+                      >
+                        −
+                      </button>
+                      <span>{snap.quantity}</span>
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ textAlign: 'center', fontWeight: 700 }}>{snap.quantity}</div>
+                )}
                 <div style={{ textAlign: 'right' }}>
                   <strong>{formatMoneyMinor((snap.unitPriceMinor + snap.modifierTotalMinor) * snap.quantity)}</strong>
                 </div>

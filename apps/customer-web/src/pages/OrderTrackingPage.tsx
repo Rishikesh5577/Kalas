@@ -9,7 +9,13 @@ export function OrderTrackingPage({ trackedOrder }: { trackedOrder: OrderDto | n
       {trackedOrder ? (
         <div className="k-card" style={{ maxWidth: 640 }}>
           <div className="k-between">
-            <div><strong className="k-mono" style={{ fontSize: 18 }}>{trackedOrder.orderNumber}</strong><div className="k-muted">{trackedOrder.orderType}</div></div>
+            <div>
+              <strong className="k-mono" style={{ fontSize: 18 }}>{trackedOrder.orderNumber}</strong>
+              <div className="k-muted">
+                {trackedOrder.orderType}
+                {trackedOrder.tableNumber ? ` · Table ${trackedOrder.tableNumber}` : ''}
+              </div>
+            </div>
             <StatusBadge status={trackedOrder.status} />
           </div>
           <div style={{ margin: '14px 0' }}>

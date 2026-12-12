@@ -19,6 +19,7 @@ public class DiningTable extends BaseTenantDocument {
     private String reservationName;
     private String reservationPhone;
     private String reservationTime;
+    private String reservedByCustomerId;
 
     public String getSectionId() { return sectionId; }
     public void setSectionId(String sectionId) { this.sectionId = sectionId; }
@@ -46,4 +47,6 @@ public class DiningTable extends BaseTenantDocument {
     public void setReservationPhone(String reservationPhone) { this.reservationPhone = reservationPhone; }
     public String getReservationTime() { return reservationTime; }
     public void setReservationTime(String reservationTime) { this.reservationTime = reservationTime; }
+    public String getReservedByCustomerId() { return reservedByCustomerId; }
+    public void setReservedByCustomerId(String reservedByCustomerId) { this.reservedByCustomerId = reservedByCustomerId; }
 }

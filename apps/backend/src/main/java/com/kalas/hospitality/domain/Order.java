@@ -13,6 +13,7 @@ public class Order extends BaseTenantDocument {
     private String orderType; // DINE_IN, TAKEAWAY, DELIVERY, ONLINE_PICKUP
     private String tableId;
     private String tableNumber;
+    private List<Integer> chairNumbers = new ArrayList<>();
     private String customerId;
     private String customerName;
     private String status; // DRAFT, CONFIRMED, IN_KITCHEN, READY, SERVED, BILL_REQUESTED, BILLED, PAID, CANCELLED
@@ -129,6 +130,8 @@ public class Order extends BaseTenantDocument {
     public void setTableId(String tableId) { this.tableId = tableId; }
     public String getTableNumber() { return tableNumber; }
     public void setTableNumber(String tableNumber) { this.tableNumber = tableNumber; }
+    public List<Integer> getChairNumbers() { return chairNumbers; }
+    public void setChairNumbers(List<Integer> chairNumbers) { this.chairNumbers = chairNumbers; }
     public String getCustomerId() { return customerId; }
     public void setCustomerId(String customerId) { this.customerId = customerId; }
     public String getCustomerName() { return customerName; }

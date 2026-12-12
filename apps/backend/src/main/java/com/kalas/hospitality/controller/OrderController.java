@@ -62,6 +62,29 @@ public class OrderController {
         return ApiResponse.ok(orderService.discardHoldOrder(actor, orderId));
     }
 
+    public record DiscardOrderBody(String reason) {}
+
+    @PostMapping("/orders/{orderId}/discard")
+    public ApiResponse<Order> discardOrder(
+            @PathVariable String orderId,
+            @RequestBody(required = false) DiscardOrderBody body) {
+        TenantPrincipal actor = guard.requireAnyTenantPermission("orders.discard", "orders.update_status");
+        return ApiResponse.ok(orderService.discardActiveOrder(actor, orderId, body != null ? body.reason() : null));
+    }
+
+    public record CancelOrderItemBody(Integer quantity, String reason) {}
+
+    @PostMapping("/orders/{orderId}/items/{lineId}/cancel")
+    public ApiResponse<Order> cancelOrderItem(
+            @PathVariable String orderId,
+            @PathVariable String lineId,
+            @RequestBody(required = false) CancelOrderItemBody body) {
+        TenantPrincipal actor = guard.requireAnyTenantPermission("orders.discard", "orders.update_status");
+        Integer qty = body != null ? body.quantity() : null;
+        String reason = body != null ? body.reason() : null;
+        return ApiResponse.ok(orderService.removeOrderItem(actor, orderId, lineId, qty, reason));
+    }
+
     @PostMapping("/orders/{orderId}/confirm")
     public ApiResponse<Order> confirmDraft(@PathVariable String orderId) {
         TenantPrincipal actor = guard.requireTenantPermission("orders.create");
@@ -142,12 +165,12 @@ public class OrderController {
         return ApiResponse.ok(orderService.requestCancel(actor, orderId, body != null ? body.reason() : null));
     }
 
-    public record TransferTableBody(String targetTableId, String reason) {}
+    public record TransferTableBody(String targetTableId, List<Integer> targetChairNumbers, String reason) {}
 
     @PostMapping("/orders/{orderId}/transfer-table")
     public ApiResponse<Order> transferTable(@PathVariable String orderId, @RequestBody TransferTableBody body) {
         TenantPrincipal actor = guard.requireAnyTenantPermission("orders.transfer_limited", "orders.update_status");
-        return ApiResponse.ok(orderService.transferTable(actor, orderId, body.targetTableId(), body.reason()));
+        return ApiResponse.ok(orderService.transferTable(actor, orderId, body.targetTableId(), body.targetChairNumbers(), body.reason()));
     }
 
     @GetMapping("/waiter/tables")

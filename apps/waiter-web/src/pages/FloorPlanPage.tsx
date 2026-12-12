@@ -8,7 +8,7 @@ export function FloorPlanPage({
 }: {
   tables: DiningTableDto[];
   orders: OrderDto[];
-  onSelectTable: (tableId: string, existingOrder: OrderDto | null) => void;
+  onSelectTable: (tableId: string, existingOrder: OrderDto | null, chairNumbers?: number[]) => void;
 }) {
   return (
     <WaiterTablesBoard

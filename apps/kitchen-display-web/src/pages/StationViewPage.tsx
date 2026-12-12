@@ -12,10 +12,9 @@ export function StationViewPage(props: {
   onReload: () => Promise<void>;
   pushToast: (msg: string, kind?: 'info' | 'success' | 'error') => void;
 }) {
-  const filtered =
-    props.selectedStation === 'ALL'
-      ? props.tickets
-      : props.tickets.filter((kt) => kt.station === props.selectedStation);
+  const filtered = props.tickets.filter(
+    (kt) => kt.status !== 'CANCELLED' && (props.selectedStation === 'ALL' || kt.station === props.selectedStation)
+  );
 
   return <KitchenTicketBoard {...props} title="Station View" tickets={filtered} />;
 }

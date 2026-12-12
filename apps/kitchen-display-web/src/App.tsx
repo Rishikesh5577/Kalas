@@ -129,7 +129,7 @@ export default function App() {
         ...n,
         badge:
           n.id === 'queue'
-            ? tickets.filter((t) => t.status !== 'COMPLETED').length
+            ? tickets.filter((t) => t.status !== 'COMPLETED' && t.status !== 'CANCELLED').length
             : n.id === 'delayed'
               ? tickets.filter((t) => isTicketDelayed(t, nowMs)).length
               : undefined,

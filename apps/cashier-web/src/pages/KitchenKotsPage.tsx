@@ -23,7 +23,7 @@ type FocusFilter = 'ACTIVE_BOARD' | 'PENDING' | 'IN_PROGRESS' | 'READY' | 'DELAY
 type LayoutMode = 'BOARD' | 'GRID';
 
 function isTicketDelayed(kt: KitchenTicketDto, nowMs: number): boolean {
-  if (kt.status === 'READY' || kt.status === 'COMPLETED') return false;
+  if (kt.status === 'READY' || kt.status === 'COMPLETED' || kt.status === 'CANCELLED') return false;
   const elapsedSec = formatElapsedSeconds(kt.createdAt, nowMs).seconds;
   return elapsedSec > Math.max(1, kt.targetPrepMinutes) * 60;
 }
@@ -277,11 +277,11 @@ export function KitchenKotsPage({
   const stations = useMemo(() => {
     const counts = new Map<string, number>();
     for (const kt of tickets) {
-      if (kt.status === 'COMPLETED' || !kt.station) continue;
+      if (kt.status === 'COMPLETED' || kt.status === 'CANCELLED' || !kt.station) continue;
       counts.set(kt.station, (counts.get(kt.station) ?? 0) + 1);
     }
     const keys = Array.from(new Set([...tickets.map((t) => t.station).filter(Boolean)]));
-    return [{ code: 'ALL', openCount: tickets.filter((t) => t.status !== 'COMPLETED').length }, ...keys.map((code) => ({ code, openCount: counts.get(code) ?? 0 }))];
+    return [{ code: 'ALL', openCount: tickets.filter((t) => t.status !== 'COMPLETED' && t.status !== 'CANCELLED').length }, ...keys.map((code) => ({ code, openCount: counts.get(code) ?? 0 }))];
   }, [tickets]);
 
   const counts = useMemo(() => {
@@ -330,7 +330,7 @@ export function KitchenKotsPage({
       if (focus === 'IN_PROGRESS') return kt.status === 'IN_PROGRESS';
       if (focus === 'READY') return kt.status === 'READY';
       if (focus === 'DELAYED') return isTicketDelayed(kt, nowMs);
-      return kt.status !== 'COMPLETED';
+      return kt.status !== 'COMPLETED' && kt.status !== 'CANCELLED';
     });
   }, [matchingCommon, focus, nowMs]);
 

@@ -19,8 +19,10 @@ public class CustomerService {
     private final KitchenTicketRepository ticketRepo;
     private final CustomerProfileRepository customerRepo;
     private final FeedbackRecordRepository feedbackRepo;
+    private final DiningTableRepository tableRepo;
     private final OrderPricingEngine pricingEngine;
     private final OutboxService outboxService;
+    private final TableSeatService tableSeatService;
 
     public CustomerService(
             TenantRepository tenantRepo,
@@ -31,8 +33,10 @@ public class CustomerService {
             KitchenTicketRepository ticketRepo,
             CustomerProfileRepository customerRepo,
             FeedbackRecordRepository feedbackRepo,
+            DiningTableRepository tableRepo,
             OrderPricingEngine pricingEngine,
-            OutboxService outboxService) {
+            OutboxService outboxService,
+            TableSeatService tableSeatService) {
         this.tenantRepo = tenantRepo;
         this.branchRepo = branchRepo;
         this.categoryRepo = categoryRepo;
@@ -41,8 +45,10 @@ public class CustomerService {
         this.ticketRepo = ticketRepo;
         this.customerRepo = customerRepo;
         this.feedbackRepo = feedbackRepo;
+        this.tableRepo = tableRepo;
         this.pricingEngine = pricingEngine;
         this.outboxService = outboxService;
+        this.tableSeatService = tableSeatService;
     }
 
     public List<Map<String, Object>> discoverRestaurants() {
@@ -107,6 +113,8 @@ public class CustomerService {
             String tenantId,
             String branchId,
             String orderType,
+            String tableId,
+            List<Integer> chairNumbers,
             String couponCode,
             Integer redeemPoints,
             String customerName,
@@ -114,6 +122,32 @@ public class CustomerService {
             String paymentMethod,
             String paymentGatewayToken,
             List<OrderPricingEngine.OrderLineInput> items) {}
+
+    public record CustomerTableBookingRequest(
+            String tenantId,
+            String branchId,
+            String tableId,
+            String customerName,
+            String customerPhone,
+            String reservationTime,
+            Integer guestCount) {}
+
+    public Map<String, Object> publicTables(String slug, String branchId) {
+        return tableSeatService.getPublicTableAvailability(slug, branchId);
+    }
+
+    public DiningTable bookTable(CustomerTableBookingRequest req, TenantPrincipal customer) {
+        return tableSeatService.bookFullTableForCustomer(
+                req.tenantId(),
+                req.branchId(),
+                req.tableId(),
+                req.customerName(),
+                req.customerPhone(),
+                req.reservationTime(),
+                req.guestCount(),
+                customer
+        );
+    }
 
     public Order placeCustomerOrder(CustomerOrderRequest req, TenantPrincipal customer) {
         Tenant tenant = tenantRepo.findById(req.tenantId())
@@ -127,13 +161,26 @@ public class CustomerService {
             throw ApiException.badRequest("ONLINE_ORDERING_DISABLED", "Online ordering is disabled for this branch.");
         }
 
-        // Verify simulated gateway token server-side
-        if (!"PAY_AT_PICKUP".equals(req.paymentMethod())
+        String payMethod = req.paymentMethod() != null ? req.paymentMethod() : "GATEWAY";
+        boolean payOfflineAtCounter = List.of("PAY_AT_PICKUP", "PAY_AT_COUNTER", "PAY_AT_TABLE").contains(payMethod);
+        if (!payOfflineAtCounter
                 && (req.paymentGatewayToken() == null || !req.paymentGatewayToken().startsWith("GW_VERIFIED_"))) {
             throw ApiException.badRequest("PAYMENT_VERIFICATION_FAILED", "Online payment could not be verified server-side.");
         }
 
         String orderType = req.orderType() != null ? req.orderType() : "ONLINE_PICKUP";
+        DiningTable table = null;
+        List<Integer> selectedChairs = List.of();
+        if ("DINE_IN".equals(orderType) && req.tableId() != null && !req.tableId().isBlank()) {
+            table = tableRepo.findByIdAndTenantId(req.tableId(), req.tenantId())
+                    .orElseThrow(() -> ApiException.notFound("TABLE_NOT_FOUND", "Table not found."));
+            if (!req.branchId().equals(table.getBranchId())) {
+                throw ApiException.forbidden("BRANCH_MISMATCH", "Table does not belong to selected branch.");
+            }
+            selectedChairs = tableSeatService.normalizeAndValidateChairs(table, req.chairNumbers());
+            tableSeatService.validateChairAvailability(table, selectedChairs, null, customer, true);
+        }
+
         List<Order.OrderItemSnapshot> snapshots = new ArrayList<>();
         for (OrderPricingEngine.OrderLineInput line : req.items()) {
             MenuItem menuItem = menuItemRepo.findByIdAndTenantId(line.menuItemId(), req.tenantId())
@@ -152,8 +199,17 @@ public class CustomerService {
         order.setBranchId(req.branchId());
         order.setOrderNumber(branch.getCode() + "-WEB-" + String.format("%04d", seq));
         order.setOrderType(orderType);
+        if (table != null) {
+            order.setTableId(table.getId());
+            order.setChairNumbers(selectedChairs);
+            order.setTableNumber(tableSeatService.formatTableNumber(table, selectedChairs));
+            order.setPaxCount(selectedChairs.isEmpty() ? Math.max(1, table.getCapacity()) : selectedChairs.size());
+        } else if ("DINE_IN".equals(orderType)) {
+            order.setTableNumber("NA");
+        }
         order.setCustomerId(customer != null ? customer.userId() : "guest:" + UUID.randomUUID());
         order.setCustomerName(customer != null ? customer.fullName() : (req.customerName() != null ? req.customerName() : "Guest Diner"));
+        order.setCustomerPhone(req.customerPhone());
         order.setStatus("CONFIRMED");
         order.setItems(snapshots);
         order.setTotals(totals);
@@ -162,6 +218,10 @@ public class CustomerService {
         order.setCreatedByName(order.getCustomerName());
         order.setSourceDeviceId("customer-web");
         order = orderRepo.save(order);
+
+        if (table != null) {
+            tableSeatService.syncTableOccupancy(req.tenantId(), table, false);
+        }
 
         // Route to kitchen
         long kSeq = ticketRepo.countByTenantIdAndBranchId(req.tenantId(), req.branchId()) + 1;
@@ -172,6 +232,7 @@ public class CustomerService {
         ticket.setOrderNumber(order.getOrderNumber());
         ticket.setTicketNumber("KOT-" + String.format("%04d", kSeq));
         ticket.setRevision(1);
+        ticket.setTableNumber(order.getTableNumber());
         ticket.setOrderType(orderType);
         ticket.setStation("MAIN_KITCHEN");
         ticket.setStatus("PENDING");

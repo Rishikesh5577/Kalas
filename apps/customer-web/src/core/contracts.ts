@@ -385,6 +385,7 @@ export interface OrderDto {
   orderType: OrderType;
   tableId?: string | null;
   tableNumber?: string | null;
+  chairNumbers?: number[];
   customerId?: string | null;
   customerName?: string | null;
   status: OrderStatus;
@@ -629,6 +630,19 @@ export interface PublicRestaurantDto {
   currency: string;
   deliveryEnabled: boolean;
   pickupEnabled: boolean;
+}
+
+export interface PublicTableAvailabilityDto {
+  id: string;
+  sectionId: string;
+  sectionName: string;
+  tableNumber: string;
+  capacity: number;
+  status: TableStatus;
+  reservationTime?: string | null;
+  fullTableOccupied: boolean;
+  occupiedChairs: number[];
+  freeChairs: number[];
 }
 
 export interface CartQuoteRequest {

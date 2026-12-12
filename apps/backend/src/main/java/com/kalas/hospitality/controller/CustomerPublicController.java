@@ -2,6 +2,7 @@ package com.kalas.hospitality.controller;
 
 import com.kalas.hospitality.common.ApiResponse;
 import com.kalas.hospitality.domain.CustomerProfile;
+import com.kalas.hospitality.domain.DiningTable;
 import com.kalas.hospitality.domain.FeedbackRecord;
 import com.kalas.hospitality.domain.Order;
 import com.kalas.hospitality.security.TenantAccessGuard;
@@ -41,6 +42,24 @@ public class CustomerPublicController {
             @PathVariable String slug,
             @RequestParam(required = false) String branchId) {
         return ApiResponse.ok(customerService.publicMenu(slug, branchId));
+    }
+
+    @GetMapping("/public/restaurants/{slug}/tables")
+    public ApiResponse<Map<String, Object>> tables(
+            @PathVariable String slug,
+            @RequestParam(required = false) String branchId) {
+        return ApiResponse.ok(customerService.publicTables(slug, branchId));
+    }
+
+    @PostMapping("/customer/tables/book/guest")
+    public ApiResponse<DiningTable> bookTableGuest(@RequestBody CustomerService.CustomerTableBookingRequest req) {
+        return ApiResponse.ok(customerService.bookTable(req, optionalPrincipal()));
+    }
+
+    @PostMapping("/customer/tables/book")
+    public ApiResponse<DiningTable> bookTable(@RequestBody CustomerService.CustomerTableBookingRequest req) {
+        TenantPrincipal customer = guard.requireTenantPermission("customer.orders.create_own");
+        return ApiResponse.ok(customerService.bookTable(req, customer));
     }
 
     @PostMapping("/customer/cart/quote")

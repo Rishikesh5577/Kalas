@@ -9,6 +9,7 @@ import {
   ShoppingBag,
   Store,
   User,
+  Utensils,
   UtensilsCrossed,
 } from 'lucide-react';
 import { AppShell, LoginView, Modal, useAuth, usePanelRoute, useToast } from './core/ui';
@@ -19,14 +20,17 @@ import type {
   BranchDto,
   CartQuoteResponse,
   CustomerProfileDto,
+  FloorSectionDto,
   MenuCategoryDto,
   MenuItemDto,
   OrderDto,
   OrderType,
   PublicRestaurantDto,
+  PublicTableAvailabilityDto,
 } from './core/contracts';
 import { DiscoverPage } from './pages/DiscoverPage';
 import { RestaurantProfilePage } from './pages/RestaurantProfilePage';
+import { TablesBookingPage } from './pages/TablesBookingPage';
 import { MenuPage } from './pages/MenuPage';
 import { CartPage, type CartEntry } from './pages/CartPage';
 import { CheckoutPage } from './pages/CheckoutPage';
@@ -39,6 +43,7 @@ import { PreferencesPage } from './pages/PreferencesPage';
 const ROUTES = [
   'discover',
   'profile',
+  'tables',
   'menu',
   'cart',
   'checkout',
@@ -54,6 +59,7 @@ type CustomerRoute = (typeof ROUTES)[number];
 const NAV: { id: CustomerRoute; label: string; icon: React.ReactNode }[] = [
   { id: 'discover', label: 'Restaurant Discovery', icon: <Store size={16} /> },
   { id: 'profile', label: 'Restaurant Profile', icon: <MapPin size={16} /> },
+  { id: 'tables', label: 'Tables & Booking', icon: <Utensils size={16} /> },
   { id: 'menu', label: 'Menu', icon: <UtensilsCrossed size={16} /> },
   { id: 'cart', label: 'Cart', icon: <ShoppingBag size={16} /> },
   { id: 'checkout', label: 'Checkout', icon: <CreditCard size={16} /> },
@@ -73,12 +79,17 @@ export default function App() {
   const [restaurants, setRestaurants] = useState<PublicRestaurantDto[]>([]);
   const [selectedRestaurant, setSelectedRestaurant] = useState<PublicRestaurantDto | null>(null);
   const [branches, setBranches] = useState<BranchDto[]>([]);
+  const [sections, setSections] = useState<FloorSectionDto[]>([]);
+  const [publicTables, setPublicTables] = useState<PublicTableAvailabilityDto[]>([]);
   const [categories, setCategories] = useState<MenuCategoryDto[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItemDto[]>([]);
 
   const [cart, setCart] = useState<CartEntry[]>([]);
   const [customizingItem, setCustomizingItem] = useState<MenuItemDto | null>(null);
   const [orderType, setOrderType] = useState<OrderType>('ONLINE_PICKUP');
+  const [selectedTableId, setSelectedTableId] = useState('');
+  const [selectedChairNumbers, setSelectedChairNumbers] = useState<number[]>([]);
+  const [bookedTable, setBookedTable] = useState<{ tableNumber: string; reservationTime: string; guestCount: number } | null>(null);
   const [couponCode, setCouponCode] = useState('');
   const [redeemPoints, setRedeemPoints] = useState(0);
   const [quote, setQuote] = useState<CartQuoteResponse | null>(null);
@@ -100,6 +111,19 @@ export default function App() {
     }
   }, [api, pushToast, selectedRestaurant]);
 
+  const loadRestaurantTables = useCallback(async (rest: PublicRestaurantDto) => {
+    try {
+      const tblData = await api.get<{
+        sections: FloorSectionDto[];
+        tables: PublicTableAvailabilityDto[];
+      }>(`/api/v1/public/restaurants/${rest.slug}/tables?branchId=${rest.branchId}`);
+      setSections(tblData.sections ?? []);
+      setPublicTables(tblData.tables ?? []);
+    } catch {
+      // keep existing tables view silent on transient poll
+    }
+  }, [api]);
+
   const loadRestaurantMenu = useCallback(async (rest: PublicRestaurantDto) => {
     try {
       const data = await api.get<{
@@ -110,10 +134,11 @@ export default function App() {
       setBranches(data.branches);
       setCategories(data.categories);
       setMenuItems(data.items);
+      await loadRestaurantTables(rest);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Failed to load menu', 'error');
     }
-  }, [api, pushToast]);
+  }, [api, loadRestaurantTables, pushToast]);
 
   const loadCustomerAccountData = useCallback(async () => {
     if (!user) {
@@ -210,7 +235,7 @@ export default function App() {
     });
   };
 
-  const placeOrder = async (info: { guestName: string; guestPhone: string; paymentMethod: 'GATEWAY' | 'PAY_AT_PICKUP' }) => {
+  const placeOrder = async (info: { guestName: string; guestPhone: string; paymentMethod: 'GATEWAY' | 'PAY_AT_PICKUP' | 'PAY_AT_COUNTER' }) => {
     if (!selectedRestaurant || cart.length === 0) return;
     try {
       const endpoint = user ? '/api/v1/customer/orders' : '/api/v1/customer/orders/guest';
@@ -220,6 +245,8 @@ export default function App() {
           tenantId: selectedRestaurant.tenantId,
           branchId: selectedRestaurant.branchId,
           orderType,
+          tableId: orderType === 'DINE_IN' ? selectedTableId || null : null,
+          chairNumbers: orderType === 'DINE_IN' && selectedTableId ? selectedChairNumbers : [],
           couponCode: couponCode.trim() || null,
           redeemPoints: user ? redeemPoints : 0,
           customerName: user ? user.fullName : info.guestName,
@@ -237,14 +264,23 @@ export default function App() {
         createIdempotencyKey('cust-ord')
       );
       setCart([]);
+      setSelectedTableId('');
+      setSelectedChairNumbers([]);
       setTrackedOrder(order);
       setSection('tracking');
       pushToast(`Order ${order.orderNumber} placed!`, 'success');
-      await loadCustomerAccountData();
+      await Promise.all([loadCustomerAccountData(), loadRestaurantTables(selectedRestaurant)]);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Checkout failed', 'error');
     }
   };
+
+  const selectedTableObj = publicTables.find((t) => t.id === selectedTableId) ?? null;
+  const selectedSeatLabel = selectedTableObj
+    ? selectedChairNumbers.length > 0
+      ? `Table ${selectedTableObj.tableNumber} (${selectedChairNumbers.map((c) => `C${c}`).join(', ')})`
+      : `Table ${selectedTableObj.tableNumber} (Full Table)`
+    : '';
 
   if (loading) return <div style={{ padding: 40 }}>Loading Customer Portal...</div>;
   if (!user && !guestMode) {
@@ -310,14 +346,62 @@ export default function App() {
           onGoDiscover={() => setSection('discover')}
         />
       )}
+      {section === 'tables' && (
+        <TablesBookingPage
+          user={user}
+          selectedRestaurant={selectedRestaurant}
+          sections={sections}
+          tables={publicTables}
+          selectedTableId={selectedTableId}
+          selectedChairNumbers={selectedChairNumbers}
+          bookedTable={bookedTable}
+          onRefresh={() => (selectedRestaurant ? loadRestaurantTables(selectedRestaurant) : Promise.resolve())}
+          onChooseDineInSeat={(tbl, chairs) => {
+            setOrderType('DINE_IN');
+            setSelectedTableId(tbl.id);
+            setSelectedChairNumbers(chairs);
+            setSection('menu');
+            pushToast(
+              chairs.length > 0
+                ? `Selected Table ${tbl.tableNumber} (${chairs.map((c) => `C${c}`).join(', ')})`
+                : `Selected Full Table ${tbl.tableNumber}`,
+              'info'
+            );
+          }}
+          onBookFullTable={async (payload) => {
+            if (!selectedRestaurant) return;
+            const endpoint = user ? '/api/v1/customer/tables/book' : '/api/v1/customer/tables/book/guest';
+            const reserved = await api.post<{ tableNumber: string; reservationTime: string; guestCount: number }>(endpoint, {
+              tenantId: selectedRestaurant.tenantId,
+              branchId: selectedRestaurant.branchId,
+              ...payload,
+            });
+            setBookedTable({
+              tableNumber: reserved.tableNumber,
+              reservationTime: reserved.reservationTime || payload.reservationTime,
+              guestCount: reserved.guestCount || payload.guestCount,
+            });
+            if (user) {
+              setSelectedTableId(payload.tableId);
+              setSelectedChairNumbers([]);
+              setOrderType('DINE_IN');
+            }
+            pushToast(`Table ${reserved.tableNumber} booked!`, 'success');
+            await loadRestaurantTables(selectedRestaurant);
+          }}
+          onGoDiscover={() => setSection('discover')}
+        />
+      )}
       {section === 'menu' && (
         <MenuPage
           selectedRestaurant={selectedRestaurant}
           categories={categories}
           menuItems={menuItems}
           orderType={orderType}
+          selectedSeatLabel={selectedSeatLabel}
           cartCount={cart.reduce((s, c) => s + c.quantity, 0)}
           onChangeOrderType={setOrderType}
+          onOpenTablePicker={() => setSection('tables')}
           onViewCart={() => setSection('cart')}
           onAddToCart={addToCart}
         />
@@ -326,6 +410,7 @@ export default function App() {
         <CartPage
           cart={cart}
           orderType={orderType}
+          selectedSeatLabel={selectedSeatLabel}
           couponCode={couponCode}
           redeemPoints={redeemPoints}
           userSignedIn={Boolean(user)}
@@ -335,6 +420,7 @@ export default function App() {
             setCart((p) => p.map((x, i) => (i === idx ? { ...x, quantity: x.quantity + delta } : x)).filter((x) => x.quantity > 0))
           }
           onChangeOrderType={setOrderType}
+          onOpenTablePicker={() => setSection('tables')}
           onChangeCouponCode={setCouponCode}
           onChangeRedeemPoints={setRedeemPoints}
           onBrowseMenu={() => setSection('menu')}
@@ -344,6 +430,8 @@ export default function App() {
       {section === 'checkout' && (
         <CheckoutPage
           user={user}
+          orderType={orderType}
+          selectedSeatLabel={selectedSeatLabel}
           cartEmpty={cart.length === 0}
           quote={quote}
           onPlaceOrder={placeOrder}

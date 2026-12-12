@@ -70,6 +70,7 @@ export default function App() {
   const [notifications, setNotifications] = useState<{ id: string; text: string; time: string }[]>([]);
 
   const [selectedTableId, setSelectedTableId] = useState('');
+  const [selectedChairNumbers, setSelectedChairNumbers] = useState<number[]>([]);
   const [draftLines, setDraftLines] = useState<WaiterDraftLine[]>(() => {
     try {
       const raw = localStorage.getItem('kalas:waiter:draft');
@@ -100,7 +101,9 @@ export default function App() {
       setOrders(ords);
       localStorage.removeItem('kalas:waiter:cachedMenu');
       localStorage.removeItem('kalas:waiter:cachedTables');
-      if (!selectedTableId && tbls.length > 0) setSelectedTableId(tbls[0].id);
+      if (!selectedTableId && tbls.length > 0) {
+        setSelectedTableId((tbls.find((t) => t.status === 'AVAILABLE') ?? tbls[0]).id);
+      }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Unable to reach live backend database', 'error');
     }
@@ -109,6 +112,14 @@ export default function App() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!user || !activeBranchId) return;
+    const id = window.setInterval(() => {
+      void loadData();
+    }, 8000);
+    return () => window.clearInterval(id);
+  }, [activeBranchId, loadData, user]);
 
   const { connected } = useRealtimeBranch({
     accessToken,
@@ -193,7 +204,9 @@ export default function App() {
       branchId: activeBranchId,
       orderType: 'DINE_IN',
       tableId: selectedTableId || null,
+      chairNumbers: selectedTableId ? selectedChairNumbers : [],
       saveAsDraft,
+      paxCount: selectedChairNumbers.length > 0 ? selectedChairNumbers.length : undefined,
       sourceDeviceId: 'waiter-web',
       items: draftLines.map((d) => ({
         menuItemId: d.menuItem.id,
@@ -211,6 +224,7 @@ export default function App() {
         description: addToOrderTarget ? `Add ${draftLines.length} items to ${addToOrderTarget.orderNumber}` : 'New Dine-In Order',
       });
       setDraftLines([]);
+      setSelectedChairNumbers([]);
       setAddToOrderTarget(null);
       if (!result.synced) {
         pushToast('Queued offline locally — NOT yet visible to kitchen staff until synced!', 'info');
@@ -232,8 +246,9 @@ export default function App() {
   const myTables = tables.filter((t) => !t.assignedWaiterId || t.assignedWaiterId === user.id || user.activeRole !== 'WAITER');
   const readyOrders = orders.filter((o) => o.status === 'READY' || o.items.some((i) => i.kitchenStatus === 'READY'));
 
-  const handleSelectTable = (tableId: string, existingOrder: OrderDto | null) => {
+  const handleSelectTable = (tableId: string, existingOrder: OrderDto | null, chairNumbers: number[] = []) => {
     setSelectedTableId(tableId);
+    setSelectedChairNumbers(chairNumbers);
     setAddToOrderTarget(existingOrder);
     setSection('new-order');
   };
@@ -285,8 +300,11 @@ export default function App() {
           categories={categories}
           menuItems={menuItems}
           tables={tables}
+          orders={orders}
           selectedTableId={selectedTableId}
+          selectedChairNumbers={selectedChairNumbers}
           onSelectTableId={setSelectedTableId}
+          onSelectChairs={setSelectedChairNumbers}
           addToOrderTarget={addToOrderTarget}
           onClearAddToOrder={() => setAddToOrderTarget(null)}
           draftLines={draftLines}

@@ -17,6 +17,7 @@ export interface CartEntry {
 export function CartPage({
   cart,
   orderType,
+  selectedSeatLabel,
   couponCode,
   redeemPoints,
   userSignedIn,
@@ -24,6 +25,7 @@ export function CartPage({
   quote,
   onUpdateQty,
   onChangeOrderType,
+  onOpenTablePicker,
   onChangeCouponCode,
   onChangeRedeemPoints,
   onBrowseMenu,
@@ -31,6 +33,7 @@ export function CartPage({
 }: {
   cart: CartEntry[];
   orderType: OrderType;
+  selectedSeatLabel?: string;
   couponCode: string;
   redeemPoints: number;
   userSignedIn: boolean;
@@ -38,6 +41,7 @@ export function CartPage({
   quote: CartQuoteResponse | null;
   onUpdateQty: (idx: number, delta: number) => void;
   onChangeOrderType: (t: OrderType) => void;
+  onOpenTablePicker: () => void;
   onChangeCouponCode: (v: string) => void;
   onChangeRedeemPoints: (v: number) => void;
   onBrowseMenu: () => void;
@@ -75,9 +79,16 @@ export function CartPage({
           <div className="k-card">
             <h3 className="k-card-title">Server-Verified Quote</h3>
             <div className="k-row" style={{ marginBottom: 10 }}>
+              <button type="button" className={`k-btn k-btn-sm ${orderType === 'DINE_IN' ? 'k-btn-primary' : ''}`} onClick={() => onChangeOrderType('DINE_IN')}>Dine In</button>
               <button type="button" className={`k-btn k-btn-sm ${orderType === 'ONLINE_PICKUP' ? 'k-btn-primary' : ''}`} onClick={() => onChangeOrderType('ONLINE_PICKUP')}>Pickup</button>
               <button type="button" className={`k-btn k-btn-sm ${orderType === 'DELIVERY' ? 'k-btn-primary' : ''}`} onClick={() => onChangeOrderType('DELIVERY')}>Delivery</button>
             </div>
+            {orderType === 'DINE_IN' && (
+              <div className="k-between" style={{ padding: '8px 10px', marginBottom: 10, borderRadius: 8, background: 'var(--info-soft)', color: '#1e40af', fontSize: 12.5 }}>
+                <span>Seat: <strong>{selectedSeatLabel || 'Walk-In (NA)'}</strong></span>
+                <button type="button" className="k-btn k-btn-sm" onClick={onOpenTablePicker}>Select Table / Chair</button>
+              </div>
+            )}
             <div className="k-field">
               <label className="k-label">Coupon Code (try WELCOME10 or FEAST100)</label>
               <input className="k-input" value={couponCode} onChange={(e) => onChangeCouponCode(e.target.value)} placeholder="WELCOME10" />
@@ -92,6 +103,9 @@ export function CartPage({
               <div style={{ marginTop: 12, lineHeight: 1.8 }}>
                 <div className="k-between"><span>Subtotal</span><span>{formatMoneyMinor(quote.subtotalMinor, quote.currency)}</span></div>
                 <div className="k-between"><span>Discount</span><span>-{formatMoneyMinor(quote.discountMinor, quote.currency)}</span></div>
+                {quote.serviceChargeMinor > 0 && (
+                  <div className="k-between"><span>Service Charge</span><span>{formatMoneyMinor(quote.serviceChargeMinor, quote.currency)}</span></div>
+                )}
                 <div className="k-between"><span>Delivery Fee</span><span>{formatMoneyMinor(quote.deliveryFeeMinor, quote.currency)}</span></div>
                 <div className="k-between"><span>Taxes</span><span>{formatMoneyMinor(quote.taxMinor, quote.currency)}</span></div>
                 <div className="k-between" style={{ fontSize: 17, fontWeight: 700, borderTop: '1px solid var(--border)', paddingTop: 6 }}>

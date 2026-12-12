@@ -19,8 +19,11 @@ export function NewOrderPage({
   categories,
   menuItems,
   tables,
+  orders,
   selectedTableId,
+  selectedChairNumbers,
   onSelectTableId,
+  onSelectChairs,
   addToOrderTarget,
   onClearAddToOrder,
   draftLines,
@@ -31,8 +34,11 @@ export function NewOrderPage({
   categories: MenuCategoryDto[];
   menuItems: MenuItemDto[];
   tables: DiningTableDto[];
+  orders: OrderDto[];
   selectedTableId: string;
+  selectedChairNumbers: number[];
   onSelectTableId: (id: string) => void;
+  onSelectChairs: (chairs: number[]) => void;
   addToOrderTarget: OrderDto | null;
   onClearAddToOrder: () => void;
   draftLines: WaiterDraftLine[];
@@ -149,14 +155,84 @@ export function NewOrderPage({
               <button type="button" className="k-btn k-btn-sm" onClick={onClearAddToOrder}>New</button>
             )}
           </div>
-          {!addToOrderTarget && (
-            <div className="k-field">
-              <label className="k-label">Table</label>
-              <select className="k-select" value={selectedTableId} onChange={(e) => onSelectTableId(e.target.value)}>
-                {tables.map((t) => <option key={t.id} value={t.id}>Table {t.tableNumber} ({t.status})</option>)}
-              </select>
-            </div>
-          )}
+          {!addToOrderTarget && (() => {
+            const currentTable = tables.find((t) => t.id === selectedTableId) ?? null;
+            const activeOnTable = currentTable
+              ? orders.filter((o) => o.tableId === currentTable.id && !['PAID', 'CANCELLED', 'HOLD'].includes(o.status))
+              : [];
+            const hasFullOrder = activeOnTable.some((o) => !o.chairNumbers || o.chairNumbers.length === 0);
+            const occupiedSet = new Set<number>();
+            if (currentTable) {
+              for (const o of activeOnTable) {
+                if (!o.chairNumbers || o.chairNumbers.length === 0) {
+                  for (let c = 1; c <= currentTable.capacity; c++) occupiedSet.add(c);
+                } else {
+                  for (const c of o.chairNumbers) occupiedSet.add(c);
+                }
+              }
+            }
+            return (
+              <>
+                <div className="k-field">
+                  <label className="k-label">Table</label>
+                  <select
+                    className="k-select"
+                    value={selectedTableId}
+                    onChange={(e) => {
+                      onSelectTableId(e.target.value);
+                      onSelectChairs([]);
+                    }}
+                  >
+                    <option value="">No Table (NA / Extra)</option>
+                    {tables.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        Table {t.tableNumber} ({t.capacity} Chairs · {t.status})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {currentTable && (
+                  <div className="k-field">
+                    <label className="k-label">
+                      Seat / Chair Selection ({selectedChairNumbers.length > 0 ? selectedChairNumbers.map((c) => `C${c}`).join(', ') : 'Full Table'})
+                    </label>
+                    <div className="k-row" style={{ gap: 6 }}>
+                      <button
+                        type="button"
+                        disabled={activeOnTable.length > 0}
+                        className={`k-btn k-btn-sm ${selectedChairNumbers.length === 0 && activeOnTable.length === 0 ? 'k-btn-primary' : ''}`}
+                        onClick={() => onSelectChairs([])}
+                      >
+                        Full Table
+                      </button>
+                      {!hasFullOrder && Array.from({ length: Math.max(1, currentTable.capacity) }, (_, i) => i + 1).map((c) => {
+                        const busy = occupiedSet.has(c);
+                        const selected = selectedChairNumbers.includes(c);
+                        return (
+                          <button
+                            key={c}
+                            type="button"
+                            disabled={busy}
+                            className={`k-btn k-btn-sm ${selected ? 'k-btn-primary' : ''}`}
+                            style={busy ? { background: '#fef9c3', borderColor: '#eab308', color: '#713f12' } : undefined}
+                            onClick={() =>
+                              onSelectChairs(
+                                selected
+                                  ? selectedChairNumbers.filter((x) => x !== c)
+                                  : [...selectedChairNumbers, c].sort((a, b) => a - b)
+                              )
+                            }
+                          >
+                            {busy ? `C${c} Busy` : `C${c}`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </>
+            );
+          })()}
           <div style={{ maxHeight: 280, overflowY: 'auto' }}>
             {draftLines.map((d, idx) => (
               <div key={d.id ?? idx} style={{ padding: '8px 0', borderBottom: '1px solid var(--border)' }} className="k-between">

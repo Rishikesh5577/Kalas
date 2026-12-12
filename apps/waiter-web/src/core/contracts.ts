@@ -388,6 +388,7 @@ export interface OrderDto {
   orderType: OrderType;
   tableId?: string | null;
   tableNumber?: string | null;
+  chairNumbers?: number[];
   customerId?: string | null;
   customerName?: string | null;
   status: OrderStatus;

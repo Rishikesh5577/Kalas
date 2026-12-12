@@ -39,7 +39,7 @@ public final class PermissionCatalog {
             Map.entry(HOTEL_ADMIN, List.of(
                     "business.settings.manage", "branches.manage", "staff.manage", "roles.assign",
                     "menu.manage", "orders.read_all", "orders.read_branch", "orders.create",
-                    "orders.update_status", "tables.manage", "kitchen.read", "billing.read",
+                    "orders.update_status", "orders.discard", "tables.manage", "kitchen.read", "billing.read",
                     "billing.create", "billing.print", "billing.reprint", "payments.collect",
                     "refunds.approve", "refunds.approve_limited", "discounts.approve_limited",
                     "inventory.manage", "inventory.read", "inventory.adjust_limited",
@@ -47,7 +47,7 @@ public final class PermissionCatalog {
                     "reports.shift.read", "crm.manage", "shifts.manage", "branch.dashboard.read"
             )),
             Map.entry(HOTEL_MANAGER, List.of(
-                    "branch.dashboard.read", "orders.read_branch", "orders.update_status",
+                    "branch.dashboard.read", "orders.read_branch", "orders.update_status", "orders.discard",
                     "tables.manage", "tables.assign", "staff.read_branch", "shifts.manage",
                     "kitchen.read", "inventory.read", "inventory.adjust_limited",
                     "purchases.request", "discounts.approve_limited", "refunds.approve_limited",
@@ -55,7 +55,7 @@ public final class PermissionCatalog {
             )),
             Map.entry(CASHIER, List.of(
                     "orders.read_branch", "orders.create", "orders.add_items", "orders.transfer_limited",
-                    "orders.read_kitchen_status", "orders.request_cancel", "orders.request_bill",
+                    "orders.read_kitchen_status", "orders.request_cancel", "orders.discard", "orders.request_bill",
                     "billing.read", "billing.create", "billing.print", "billing.reprint", "payments.collect",
                     "cash_shift.open", "cash_shift.close", "discounts.apply_limited",
                     "refunds.request", "tables.read_assigned", "tables.assign", "tables.manage"

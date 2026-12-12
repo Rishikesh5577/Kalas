@@ -28,6 +28,7 @@ public class BillingPaymentService {
     private final OrderPricingEngine pricingEngine;
     private final OutboxService outboxService;
     private final AuditService auditService;
+    private final TableSeatService tableSeatService;
 
     public BillingPaymentService(
             OrderRepository orderRepo,
@@ -42,7 +43,8 @@ public class BillingPaymentService {
             ApprovalRequestRepository approvalRepo,
             OrderPricingEngine pricingEngine,
             OutboxService outboxService,
-            AuditService auditService) {
+            AuditService auditService,
+            TableSeatService tableSeatService) {
         this.orderRepo = orderRepo;
         this.branchRepo = branchRepo;
         this.hotelRepo = hotelRepo;
@@ -56,6 +58,7 @@ public class BillingPaymentService {
         this.pricingEngine = pricingEngine;
         this.outboxService = outboxService;
         this.auditService = auditService;
+        this.tableSeatService = tableSeatService;
     }
 
     public record IssueBillRequest(
@@ -173,13 +176,8 @@ public class BillingPaymentService {
         orderRepo.save(order);
 
         if (order.getTableId() != null && order.isComplimentary()) {
-            tableRepo.findByIdAndTenantId(order.getTableId(), actor.tenantId()).ifPresent(t -> {
-                t.setStatus("AVAILABLE");
-                t.setActiveOrderId(null);
-                t.setOccupiedSince(null);
-                t.setGuestCount(null);
-                tableRepo.save(t);
-            });
+            tableRepo.findByIdAndTenantId(order.getTableId(), actor.tenantId())
+                    .ifPresent(t -> tableSeatService.syncTableOccupancy(actor.tenantId(), t, false));
         }
 
         outboxService.recordAndBroadcast(actor.tenantId(), order.getBranchId(), "INVOICE", invoice.getId(), 1, "InvoiceIssued", "orders",
@@ -270,17 +268,8 @@ public class BillingPaymentService {
                 order.touch();
                 orderRepo.save(order);
                 if (order.getTableId() != null) {
-                    tableRepo.findByIdAndTenantId(order.getTableId(), actor.tenantId()).ifPresent(t -> {
-                        if (Boolean.TRUE.equals(req.keepTablePaid())) {
-                            t.setStatus("PAID");
-                        } else {
-                            t.setStatus("AVAILABLE");
-                            t.setActiveOrderId(null);
-                            t.setOccupiedSince(null);
-                            t.setGuestCount(null);
-                        }
-                        tableRepo.save(t);
-                    });
+                    tableRepo.findByIdAndTenantId(order.getTableId(), actor.tenantId())
+                            .ifPresent(t -> tableSeatService.syncTableOccupancy(actor.tenantId(), t, Boolean.TRUE.equals(req.keepTablePaid())));
                 }
             });
         }

@@ -8,8 +8,10 @@ export function MenuPage({
   categories,
   menuItems,
   orderType,
+  selectedSeatLabel,
   cartCount,
   onChangeOrderType,
+  onOpenTablePicker,
   onViewCart,
   onAddToCart,
 }: {
@@ -17,8 +19,10 @@ export function MenuPage({
   categories: MenuCategoryDto[];
   menuItems: MenuItemDto[];
   orderType: OrderType;
+  selectedSeatLabel?: string;
   cartCount: number;
   onChangeOrderType: (t: OrderType) => void;
+  onOpenTablePicker: () => void;
   onViewCart: () => void;
   onAddToCart: (item: MenuItemDto) => void;
 }) {
@@ -29,6 +33,13 @@ export function MenuPage({
         subtitle="Prices, taxes, and fees are verified server-side at checkout."
         actions={
           <div className="k-row">
+            <button
+              type="button"
+              className={`k-btn k-btn-sm ${orderType === 'DINE_IN' ? 'k-btn-primary' : ''}`}
+              onClick={() => onChangeOrderType('DINE_IN')}
+            >
+              Dine In
+            </button>
             <button
               type="button"
               className={`k-btn k-btn-sm ${orderType === 'ONLINE_PICKUP' ? 'k-btn-primary' : ''}`}
@@ -51,6 +62,16 @@ export function MenuPage({
           </div>
         }
       />
+      {orderType === 'DINE_IN' && (
+        <div className="k-banner k-banner-info" style={{ marginBottom: 16 }}>
+          <span>
+            <strong>Dine-In Seat:</strong> {selectedSeatLabel || 'No specific table (Walk-In NA)'}
+          </span>
+          <button type="button" className="k-btn k-btn-sm k-btn-primary" onClick={onOpenTablePicker}>
+            {selectedSeatLabel ? 'Change Table / Chair' : 'Pick Table / Chair'}
+          </button>
+        </div>
+      )}
       {categories.map((cat) => {
         const items = menuItems.filter((m) => m.categoryId === cat.id);
         if (items.length === 0) return null;

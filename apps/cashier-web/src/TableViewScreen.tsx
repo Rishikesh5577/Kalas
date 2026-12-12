@@ -4,10 +4,19 @@ import type { DiningTableDto, FloorSectionDto, OrderDto } from './core/contracts
 import { formatMoneyMinor } from './core/permissions';
 import { Modal } from './core/ui';
 
+export interface TableDraftSummary {
+  slotKey: string;
+  tableId: string;
+  chairNumbers: number[];
+  totalMinor: number;
+  itemCount: number;
+}
+
 export function TableViewScreen({
   sections,
   tables,
   orders,
+  drafts = [],
   canAddTable,
   onRefresh,
   onSelectBlankTable,
@@ -23,9 +32,10 @@ export function TableViewScreen({
   sections: FloorSectionDto[];
   tables: DiningTableDto[];
   orders: OrderDto[];
+  drafts?: TableDraftSummary[];
   canAddTable: boolean;
   onRefresh: () => Promise<void>;
-  onSelectBlankTable: (table: DiningTableDto) => void;
+  onSelectBlankTable: (table: DiningTableDto, chairNumbers?: number[]) => void;
   onSelectActiveOrder: (order: OrderDto, table: DiningTableDto) => void;
   onStartDineInNA?: () => void;
   onStartDelivery: () => void;
@@ -42,6 +52,8 @@ export function TableViewScreen({
   const [reserveOpen, setReserveOpen] = useState(false);
   const [reservedActionTable, setReservedActionTable] = useState<DiningTableDto | null>(null);
   const [contactlessOpen, setContactlessOpen] = useState(false);
+  const [chairPickerTable, setChairPickerTable] = useState<DiningTableDto | null>(null);
+  const [pickedChairs, setPickedChairs] = useState<number[]>([]);
 
   const [newTableForm, setNewTableForm] = useState({
     sectionId: sections[0]?.id ?? '',
@@ -56,15 +68,29 @@ export function TableViewScreen({
     guestCount: 4,
   });
 
-  const orderByTableId = useMemo(() => {
-    const map = new Map<string, OrderDto>();
+  const ordersByTableId = useMemo(() => {
+    const map = new Map<string, OrderDto[]>();
     for (const o of orders) {
       if (o.tableId && !['PAID', 'CANCELLED', 'HOLD'].includes(o.status)) {
-        map.set(o.tableId, o);
+        const list = map.get(o.tableId) ?? [];
+        list.push(o);
+        map.set(o.tableId, list);
       }
     }
     return map;
   }, [orders]);
+
+  const draftsByTableId = useMemo(() => {
+    const map = new Map<string, TableDraftSummary[]>();
+    for (const d of drafts) {
+      if (d.tableId && d.itemCount > 0) {
+        const list = map.get(d.tableId) ?? [];
+        list.push(d);
+        map.set(d.tableId, list);
+      }
+    }
+    return map;
+  }, [drafts]);
 
   const groupedSections = useMemo(() => {
     const known = new Map<string, { id: string; name: string; tables: DiningTableDto[] }>();
@@ -90,32 +116,69 @@ export function TableViewScreen({
     return groupedSections.filter((g) => g.id === selectedAreaId);
   }, [groupedSections, selectedAreaId]);
 
-  const getVisualState = (t: DiningTableDto): { cls: string; label: string; order?: OrderDto } => {
-    const ord = orderByTableId.get(t.id);
-    if (t.status === 'PAID') return { cls: 'paid', label: 'Paid', order: ord };
-    if (t.status === 'RESERVED') return { cls: 'reserved', label: t.reservationTime || 'Reserved', order: ord };
-    if (ord) {
-      if (ord.status === 'BILLED' || t.status === 'BILL_REQUESTED') {
-        return { cls: 'printed', label: formatMoneyMinor(ord.totals.totalMinor), order: ord };
-      }
-      if (ord.status === 'IN_KITCHEN' || (ord.kotCount ?? 0) > 0) {
-        return { cls: 'kot', label: formatMoneyMinor(ord.totals.totalMinor), order: ord };
-      }
-      return { cls: 'running', label: formatMoneyMinor(ord.totals.totalMinor), order: ord };
+  const getVisualState = (t: DiningTableDto): { cls: string; label: string; subLabel?: string; orders: OrderDto[]; drafts: TableDraftSummary[] } => {
+    const activeOrders = ordersByTableId.get(t.id) ?? [];
+    const localDrafts = draftsByTableId.get(t.id) ?? [];
+    if (t.status === 'PAID' && activeOrders.length === 0 && localDrafts.length === 0) {
+      return { cls: 'paid', label: 'Paid', orders: [], drafts: [] };
     }
-    if (t.status === 'OCCUPIED') return { cls: 'running', label: 'Running' };
-    return { cls: '', label: `${t.capacity} ${t.capacity === 1 ? 'Chair' : 'Chairs'}` };
+    if (t.status === 'RESERVED' && activeOrders.length === 0 && localDrafts.length === 0) {
+      return { cls: 'reserved', label: t.reservationTime || 'Reserved', orders: [], drafts: [] };
+    }
+    if (activeOrders.length > 0 || localDrafts.length > 0) {
+      const serverTotal = activeOrders.reduce((s, o) => s + o.totals.totalMinor, 0);
+      const draftTotal = localDrafts.reduce((s, d) => s + d.totalMinor, 0);
+      const totalMinor = serverTotal + draftTotal;
+      const hasFull =
+        activeOrders.some((o) => !o.chairNumbers || o.chairNumbers.length === 0) ||
+        localDrafts.some((d) => d.chairNumbers.length === 0);
+
+      const occupiedChairs = new Set<number>();
+      for (const o of activeOrders) {
+        if (!o.chairNumbers || o.chairNumbers.length === 0) {
+          for (let c = 1; c <= Math.max(1, t.capacity); c++) occupiedChairs.add(c);
+        } else {
+          for (const c of o.chairNumbers) occupiedChairs.add(c);
+        }
+      }
+      for (const d of localDrafts) {
+        if (d.chairNumbers.length === 0) {
+          for (let c = 1; c <= Math.max(1, t.capacity); c++) occupiedChairs.add(c);
+        } else {
+          for (const c of d.chairNumbers) occupiedChairs.add(c);
+        }
+      }
+
+      const cls = activeOrders.some((o) => o.status === 'BILLED') || t.status === 'BILL_REQUESTED'
+        ? 'printed'
+        : activeOrders.some((o) => o.status === 'IN_KITCHEN' || (o.kotCount ?? 0) > 0)
+        ? 'kot'
+        : 'running';
+
+      const slotKeys = new Set<string>();
+      activeOrders.forEach((o) => slotKeys.add((o.chairNumbers ?? []).slice().sort((a, b) => a - b).join(',') || 'FULL'));
+      localDrafts.forEach((d) => slotKeys.add(d.chairNumbers.slice().sort((a, b) => a - b).join(',') || 'FULL'));
+
+      const subLabel = hasFull
+        ? activeOrders.length === 0
+          ? 'Draft (Full)'
+          : 'Full Table'
+        : `${slotKeys.size} Bill${slotKeys.size > 1 ? 's' : ''} · ${occupiedChairs.size}/${t.capacity} Ch`;
+      return { cls, label: formatMoneyMinor(totalMinor), subLabel, orders: activeOrders, drafts: localDrafts };
+    }
+    if (t.status === 'OCCUPIED') return { cls: 'running', label: 'Running', orders: [], drafts: [] };
+    return { cls: '', label: `${t.capacity} ${t.capacity === 1 ? 'Chair' : 'Chairs'}`, orders: [], drafts: [] };
   };
 
   const handleTileClick = async (t: DiningTableDto) => {
     const state = getVisualState(t);
     if (moveMode) {
       if (!moveSourceOrderId) {
-        if (!state.order) return;
-        setMoveSourceOrderId(state.order.id);
+        if (state.orders.length === 0) return;
+        setMoveSourceOrderId(state.orders[0].id);
         return;
       }
-      if (state.order?.id === moveSourceOrderId) {
+      if (state.orders.some((o) => o.id === moveSourceOrderId)) {
         setMoveSourceOrderId(null);
         return;
       }
@@ -125,19 +188,27 @@ export function TableViewScreen({
       return;
     }
 
-    if (t.status === 'PAID') {
+    if (t.status === 'PAID' && state.orders.length === 0 && state.drafts.length === 0) {
       await onClearTable(t.id);
       return;
     }
-    if (t.status === 'RESERVED' && !state.order) {
+    if (t.status === 'RESERVED' && state.orders.length === 0 && state.drafts.length === 0) {
       setReservedActionTable(t);
       return;
     }
-    if (state.order) {
-      onSelectActiveOrder(state.order, t);
+    const isChairSplit =
+      state.orders.some((o) => Boolean(o.chairNumbers && o.chairNumbers.length > 0)) ||
+      state.drafts.some((d) => d.chairNumbers.length > 0);
+    if (state.orders.length === 0 && !isChairSplit) {
+      onSelectBlankTable(t, []);
       return;
     }
-    onSelectBlankTable(t);
+    if (state.orders.length === 1 && !isChairSplit) {
+      onSelectActiveOrder(state.orders[0], t);
+      return;
+    }
+    setPickedChairs([]);
+    setChairPickerTable(t);
   };
 
   return (
@@ -256,21 +327,50 @@ export function TableViewScreen({
             <div className="pp-table-grid">
               {group.tables.map((t) => {
                 const vs = getVisualState(t);
-                const isMoveSource = Boolean(vs.order && vs.order.id === moveSourceOrderId);
+                const isMoveSource = vs.orders.some((o) => o.id === moveSourceOrderId);
+                const hasFullOrder =
+                  vs.orders.some((o) => !o.chairNumbers || o.chairNumbers.length === 0) ||
+                  vs.drafts.some((d) => d.chairNumbers.length === 0);
+                const showChairBtn =
+                  !moveMode &&
+                  t.capacity > 1 &&
+                  !hasFullOrder &&
+                  !(t.status === 'PAID' && vs.orders.length === 0 && vs.drafts.length === 0) &&
+                  !(t.status === 'RESERVED' && vs.orders.length === 0 && vs.drafts.length === 0);
                 return (
-                  <button
+                  <div
                     key={t.id}
-                    type="button"
                     className={`pp-table-tile ${vs.cls} ${isMoveSource ? 'move-source' : ''}`}
-                    onClick={() => void handleTileClick(t)}
                     title={t.reservationName ? `Reserved: ${t.reservationName}` : `Table ${t.tableNumber}`}
                   >
-                    <strong style={{ fontSize: 14 }}>{t.tableNumber}</strong>
-                    <span style={{ fontSize: 11, marginTop: 3, opacity: 0.85 }}>{vs.label}</span>
-                    {t.status === 'PAID' && (
-                      <span style={{ fontSize: 10, marginTop: 2, fontWeight: 700 }}>Tap to Clear</span>
+                    <button
+                      type="button"
+                      className="pp-table-tile-main"
+                      onClick={() => void handleTileClick(t)}
+                    >
+                      <strong style={{ fontSize: 14 }}>{t.tableNumber}</strong>
+                      <span style={{ fontSize: 11, marginTop: 3, opacity: 0.9 }}>{vs.label}</span>
+                      {vs.subLabel && (
+                        <span style={{ fontSize: 9.5, marginTop: 2, fontWeight: 700, opacity: 0.85 }}>{vs.subLabel}</span>
+                      )}
+                      {t.status === 'PAID' && vs.orders.length === 0 && (
+                        <span style={{ fontSize: 10, marginTop: 2, fontWeight: 700 }}>Tap to Clear</span>
+                      )}
+                    </button>
+                    {showChairBtn && (
+                      <button
+                        type="button"
+                        className="pp-table-chairs-btn"
+                        title={`Select chairs on Table ${t.tableNumber}`}
+                        onClick={() => {
+                          setPickedChairs([]);
+                          setChairPickerTable(t);
+                        }}
+                      >
+                        Chairs
+                      </button>
                     )}
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -448,6 +548,215 @@ export function TableViewScreen({
             </div>
           </div>
         )}
+      </Modal>
+
+      <Modal
+        open={Boolean(chairPickerTable)}
+        title={`Table ${chairPickerTable?.tableNumber ?? ''} — Chairs & Active Bills`}
+        onClose={() => setChairPickerTable(null)}
+      >
+        {chairPickerTable && (() => {
+          const tbl = chairPickerTable;
+          const activeOrders = ordersByTableId.get(tbl.id) ?? [];
+          const localDrafts = (draftsByTableId.get(tbl.id) ?? []).filter((d) => {
+            const dKey = d.chairNumbers.slice().sort((a, b) => a - b).join(',');
+            return !activeOrders.some((o) => (o.chairNumbers ?? []).slice().sort((a, b) => a - b).join(',') === dKey);
+          });
+          const hasFullTableOrder =
+            activeOrders.some((o) => !o.chairNumbers || o.chairNumbers.length === 0) ||
+            localDrafts.some((d) => d.chairNumbers.length === 0);
+          const occupiedChairLabelMap = new Map<number, string>();
+          for (const o of activeOrders) {
+            const amt = formatMoneyMinor(o.totals.totalMinor);
+            if (!o.chairNumbers || o.chairNumbers.length === 0) {
+              for (let c = 1; c <= tbl.capacity; c++) occupiedChairLabelMap.set(c, amt);
+            } else {
+              for (const c of o.chairNumbers) occupiedChairLabelMap.set(c, amt);
+            }
+          }
+          for (const d of localDrafts) {
+            const amt = `Draft ${formatMoneyMinor(d.totalMinor)}`;
+            if (d.chairNumbers.length === 0) {
+              for (let c = 1; c <= tbl.capacity; c++) occupiedChairLabelMap.set(c, amt);
+            } else {
+              for (const c of d.chairNumbers) occupiedChairLabelMap.set(c, amt);
+            }
+          }
+          const freeChairCount = Array.from({ length: tbl.capacity }, (_, i) => i + 1)
+            .filter((c) => !occupiedChairLabelMap.has(c)).length;
+
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="k-between" style={{ fontSize: 13, color: '#4b5563' }}>
+                <span>Area: <strong>{tbl.sectionName}</strong></span>
+                <span>{freeChairCount}/{tbl.capacity} Chairs Free</span>
+              </div>
+
+              {activeOrders.length === 0 && localDrafts.length === 0 && (
+                <button
+                  type="button"
+                  className="pp-btn-red"
+                  style={{ width: '100%', padding: '10px 14px', justifyContent: 'center' }}
+                  onClick={() => {
+                    setChairPickerTable(null);
+                    onSelectBlankTable(tbl, []);
+                  }}
+                >
+                  Full Table ({tbl.capacity} Chairs) — Start Order
+                </button>
+              )}
+
+              {(activeOrders.length > 0 || localDrafts.length > 0) && (
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6, color: '#111827' }}>
+                    Running Bills on Table {tbl.tableNumber}
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {activeOrders.map((o) => {
+                      const seatTag = o.chairNumbers && o.chairNumbers.length > 0
+                        ? o.chairNumbers.map((c) => `C${c}`).join(', ')
+                        : 'Full Table';
+                      return (
+                        <div
+                          key={o.id}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            padding: '8px 10px',
+                            border: '1px solid #e5e7eb',
+                            borderRadius: 6,
+                            background: '#f9fafb',
+                          }}
+                        >
+                          <div style={{ fontSize: 12.5 }}>
+                            <strong>{seatTag}</strong> · <span className="k-mono">{o.orderNumber}</span>
+                            <div style={{ fontSize: 11, color: '#6b7280' }}>
+                              {o.status} · {formatMoneyMinor(o.totals.totalMinor)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="pp-btn-dark"
+                            style={{ padding: '5px 10px', fontSize: 11.5 }}
+                            onClick={() => {
+                              setChairPickerTable(null);
+                              onSelectActiveOrder(o, tbl);
+                            }}
+                          >
+                            Open / Bill
+                          </button>
+                        </div>
+                      );
+                    })}
+                    {localDrafts.map((d) => {
+                      const seatTag = d.chairNumbers.length > 0
+                        ? d.chairNumbers.map((c) => `C${c}`).join(', ')
+                        : 'Full Table';
+                      return (
+                        <div
+                          key={d.slotKey}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            padding: '8px 10px',
+                            border: '1px solid #93c5fd',
+                            borderRadius: 6,
+                            background: '#eff6ff',
+                          }}
+                        >
+                          <div style={{ fontSize: 12.5 }}>
+                            <strong>{seatTag}</strong> · Unsaved Cart
+                            <div style={{ fontSize: 11, color: '#1e40af' }}>
+                              {d.itemCount} item(s) · {formatMoneyMinor(d.totalMinor)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="pp-btn-red"
+                            style={{ padding: '5px 10px', fontSize: 11.5 }}
+                            onClick={() => {
+                              setChairPickerTable(null);
+                              onSelectBlankTable(tbl, d.chairNumbers);
+                            }}
+                          >
+                            Resume Draft
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {!hasFullTableOrder && (
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6, color: '#111827' }}>
+                    Or Select Free Chair(s) for Another Customer
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(110px, 1fr))', gap: 8 }}>
+                    {Array.from({ length: tbl.capacity }, (_, i) => i + 1).map((chairNum) => {
+                      const busyLabel = occupiedChairLabelMap.get(chairNum);
+                      const checked = pickedChairs.includes(chairNum);
+                      return (
+                        <button
+                          key={chairNum}
+                          type="button"
+                          disabled={Boolean(busyLabel)}
+                          onClick={() =>
+                            setPickedChairs((prev) =>
+                              prev.includes(chairNum)
+                                ? prev.filter((c) => c !== chairNum)
+                                : [...prev, chairNum].sort((a, b) => a - b)
+                            )
+                          }
+                          style={{
+                            padding: '9px 10px',
+                            borderRadius: 6,
+                            border: busyLabel
+                              ? '1px solid #fde047'
+                              : checked
+                              ? '1.5px solid #d92b2b'
+                              : '1px solid #d1d5db',
+                            background: busyLabel ? '#fef9c3' : checked ? '#fff5f5' : '#ffffff',
+                            color: busyLabel ? '#854d0e' : checked ? '#b91c1c' : '#1f2937',
+                            cursor: busyLabel ? 'not-allowed' : 'pointer',
+                            textAlign: 'left',
+                            fontWeight: 600,
+                            fontSize: 12.5,
+                          }}
+                        >
+                          <div>{checked ? '✓ ' : ''}Chair {chairNum}</div>
+                          <div style={{ fontSize: 10.5, fontWeight: 500, marginTop: 2 }}>
+                            {busyLabel ?? (checked ? 'Selected' : 'Free')}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {pickedChairs.length > 0 && (
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
+                      <button
+                        type="button"
+                        className="pp-btn-red"
+                        onClick={() => {
+                          const chosen = [...pickedChairs];
+                          setChairPickerTable(null);
+                          onSelectBlankTable(tbl, chosen);
+                        }}
+                      >
+                        Start Order ({pickedChairs.map((c) => `C${c}`).join(', ')})
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </Modal>
 
       <Modal open={contactlessOpen} title="Contactless QR Ordering" onClose={() => setContactlessOpen(false)}>

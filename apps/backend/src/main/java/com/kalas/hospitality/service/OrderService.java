@@ -25,6 +25,7 @@ public class OrderService {
     private final OrderPricingEngine pricingEngine;
     private final OutboxService outboxService;
     private final AuditService auditService;
+    private final TableSeatService tableSeatService;
 
     public OrderService(
             OrderRepository orderRepo,
@@ -39,7 +40,8 @@ public class OrderService {
             StockMovementRepository stockMovementRepo,
             OrderPricingEngine pricingEngine,
             OutboxService outboxService,
-            AuditService auditService) {
+            AuditService auditService,
+            TableSeatService tableSeatService) {
         this.orderRepo = orderRepo;
         this.branchRepo = branchRepo;
         this.menuItemRepo = menuItemRepo;
@@ -53,12 +55,14 @@ public class OrderService {
         this.pricingEngine = pricingEngine;
         this.outboxService = outboxService;
         this.auditService = auditService;
+        this.tableSeatService = tableSeatService;
     }
 
     public record CreateOrderRequest(
             String branchId,
             String orderType,
             String tableId,
+            List<Integer> chairNumbers,
             String customerName,
             boolean saveAsDraft,
             Boolean saveAsHold,
@@ -88,11 +92,17 @@ public class OrderService {
         String orderType = req.orderType() != null ? req.orderType() : "DINE_IN";
 
         DiningTable table = null;
+        List<Integer> selectedChairs = List.of();
+        boolean isHold = Boolean.TRUE.equals(req.saveAsHold());
         if ("DINE_IN".equals(orderType) && req.tableId() != null && !req.tableId().isBlank()) {
             table = tableRepo.findByIdAndTenantId(req.tableId(), actor.tenantId())
                     .orElseThrow(() -> ApiException.notFound("TABLE_NOT_FOUND", "Table not found."));
             if (!branchId.equals(table.getBranchId())) {
                 throw ApiException.forbidden("BRANCH_MISMATCH", "Table does not belong to selected branch.");
+            }
+            selectedChairs = tableSeatService.normalizeAndValidateChairs(table, req.chairNumbers());
+            if (!req.saveAsDraft() && !isHold) {
+                tableSeatService.validateChairAvailability(table, selectedChairs, null, null, false);
             }
         }
 
@@ -107,7 +117,6 @@ public class OrderService {
 
         long seq = orderRepo.countByTenantIdAndBranchId(actor.tenantId(), branchId) + 1;
         String orderNum = branch.getCode() + "-" + String.format("%04d", seq);
-        boolean isHold = Boolean.TRUE.equals(req.saveAsHold());
 
         Order order = new Order();
         order.setTenantId(actor.tenantId());
@@ -116,8 +125,10 @@ public class OrderService {
         order.setOrderType(orderType);
         if (table != null) {
             order.setTableId(table.getId());
-            order.setTableNumber(table.getTableNumber());
+            order.setChairNumbers(selectedChairs);
+            order.setTableNumber(tableSeatService.formatTableNumber(table, selectedChairs));
         } else if ("DINE_IN".equals(orderType)) {
+            order.setChairNumbers(List.of());
             order.setTableNumber("NA");
         }
         order.setCustomerName(req.customerName());
@@ -143,26 +154,21 @@ public class OrderService {
         order.setKotCount(!req.saveAsDraft() && !isHold ? 1 : 0);
         order = orderRepo.save(order);
 
-        if (!req.saveAsDraft() && !isHold) {
-            if (table != null) {
-                table.setStatus("OCCUPIED");
-                table.setActiveOrderId(order.getId());
-                if (req.paxCount() != null) table.setGuestCount(req.paxCount());
-                if (req.assignedWaiterName() != null) {
-                    table.setAssignedWaiterId(req.assignedWaiterId());
-                    table.setAssignedWaiterName(req.assignedWaiterName());
-                }
-                if (table.getOccupiedSince() == null) table.setOccupiedSince(Instant.now());
-                table.touch();
-                tableRepo.save(table);
+        if (!isHold && table != null) {
+            if (!req.saveAsDraft() && req.assignedWaiterName() != null) {
+                table.setAssignedWaiterId(req.assignedWaiterId());
+                table.setAssignedWaiterName(req.assignedWaiterName());
             }
+            tableSeatService.syncTableOccupancy(actor.tenantId(), table, false);
+        }
+        if (!req.saveAsDraft() && !isHold) {
             dispatchKitchenTickets(order, snapshots);
             deductRecipeIngredients(order, snapshots, actor.email());
-            outboxService.recordAndBroadcast(
-                    actor.tenantId(), branchId, "ORDER", order.getId(), 1, "OrderCreated", "orders",
-                    Map.of("orderNumber", order.getOrderNumber(), "status", order.getStatus(), "totalMinor", order.getTotals().getTotalMinor())
-            );
         }
+        outboxService.recordAndBroadcast(
+                actor.tenantId(), branchId, "ORDER", order.getId(), 1, "OrderCreated", "orders",
+                Map.of("orderNumber", order.getOrderNumber(), "status", order.getStatus(), "totalMinor", order.getTotals().getTotalMinor())
+        );
         return order;
     }
 
@@ -174,7 +180,19 @@ public class OrderService {
         Branch branch = branchRepo.findByIdAndTenantId(order.getBranchId(), actor.tenantId()).orElse(null);
         String orderType = req.orderType() != null ? req.orderType() : order.getOrderType();
         order.setOrderType(orderType);
-        if (order.getTableId() == null) {
+        boolean dispatchNow = !Boolean.TRUE.equals(req.saveAsHold()) && !req.saveAsDraft();
+        if ("DINE_IN".equals(orderType) && req.tableId() != null && !req.tableId().isBlank()) {
+            DiningTable reqTable = tableRepo.findByIdAndTenantId(req.tableId(), actor.tenantId())
+                    .orElseThrow(() -> ApiException.notFound("TABLE_NOT_FOUND", "Table not found."));
+            List<Integer> chairs = tableSeatService.normalizeAndValidateChairs(reqTable, req.chairNumbers());
+            if (dispatchNow) {
+                tableSeatService.validateChairAvailability(reqTable, chairs, order.getId(), null, false);
+            }
+            order.setTableId(reqTable.getId());
+            order.setChairNumbers(chairs);
+            order.setTableNumber(tableSeatService.formatTableNumber(reqTable, chairs));
+        } else if (order.getTableId() == null) {
+            order.setChairNumbers(List.of());
             order.setTableNumber("DINE_IN".equals(orderType) ? "NA" : null);
         }
 
@@ -205,36 +223,34 @@ public class OrderService {
                 ? complimentaryTotals(snapshots)
                 : pricingEngine.calculateTotals(snapshots, branch, orderType, discountPct, extraDiscount));
 
-        boolean dispatchNow = !Boolean.TRUE.equals(req.saveAsHold()) && !req.saveAsDraft();
         boolean wasInactive = "HOLD".equals(order.getStatus()) || "DRAFT".equals(order.getStatus());
         if (Boolean.TRUE.equals(req.saveAsHold())) {
             order.setStatus("HOLD");
         } else if (dispatchNow && wasInactive) {
+            if (order.getTableId() != null) {
+                List<Integer> checkChairs = order.getChairNumbers();
+                String checkOrderId = order.getId();
+                tableRepo.findByIdAndTenantId(order.getTableId(), actor.tenantId())
+                        .ifPresent(t -> tableSeatService.validateChairAvailability(t, checkChairs, checkOrderId, null, false));
+            }
             order.setStatus("CONFIRMED");
             order.setKotCount(order.getKotCount() + 1);
         }
         order.setRevision(order.getRevision() + 1);
         order.touch();
-        order = orderRepo.save(order);
+        Order savedOrder = orderRepo.save(order);
 
         if (dispatchNow && wasInactive) {
-            if (order.getTableId() != null) {
-                String oid = order.getId();
-                Integer pax = order.getPaxCount();
-                tableRepo.findByIdAndTenantId(order.getTableId(), actor.tenantId()).ifPresent(t -> {
-                    t.setStatus("OCCUPIED");
-                    t.setActiveOrderId(oid);
-                    if (pax != null) t.setGuestCount(pax);
-                    if (t.getOccupiedSince() == null) t.setOccupiedSince(Instant.now());
-                    tableRepo.save(t);
-                });
+            if (savedOrder.getTableId() != null) {
+                tableRepo.findByIdAndTenantId(savedOrder.getTableId(), actor.tenantId())
+                        .ifPresent(t -> tableSeatService.syncTableOccupancy(actor.tenantId(), t, false));
             }
-            dispatchKitchenTickets(order, snapshots);
-            deductRecipeIngredients(order, snapshots, actor.email());
+            dispatchKitchenTickets(savedOrder, snapshots);
+            deductRecipeIngredients(savedOrder, snapshots, actor.email());
         }
-        outboxService.recordAndBroadcast(actor.tenantId(), order.getBranchId(), "ORDER", order.getId(), order.getRevision(),
-                "OrderUpdated", "orders", Map.of("orderNumber", order.getOrderNumber(), "status", order.getStatus()));
-        return order;
+        outboxService.recordAndBroadcast(actor.tenantId(), savedOrder.getBranchId(), "ORDER", savedOrder.getId(), savedOrder.getRevision(),
+                "OrderUpdated", "orders", Map.of("orderNumber", savedOrder.getOrderNumber(), "status", savedOrder.getStatus()));
+        return savedOrder;
     }
 
     public Order discardHoldOrder(TenantPrincipal actor, String orderId) {
@@ -249,6 +265,123 @@ public class OrderService {
         outboxService.recordAndBroadcast(actor.tenantId(), order.getBranchId(), "ORDER", order.getId(), order.getRevision(),
                 "OrderUpdated", "orders", Map.of("orderNumber", order.getOrderNumber(), "status", order.getStatus()));
         return order;
+    }
+
+    /**
+     * Allows Cashiers, Managers, and Owners to directly discard/cancel unpaid orders even after
+     * kitchen preparation has begun, restoring deducted stock, cancelling open KOTs, and freeing seats.
+     */
+    public Order discardActiveOrder(TenantPrincipal actor, String orderId, String reason) {
+        Order order = getAuthorizedOrder(actor, orderId);
+        String oldStatus = order.getStatus();
+        if ("CANCELLED".equals(oldStatus)) {
+            return order;
+        }
+        if ("BILLED".equals(oldStatus) || "PAID".equals(oldStatus)) {
+            throw ApiException.badRequest(
+                    "ORDER_ALREADY_BILLED",
+                    "Billed or paid orders cannot be discarded directly. Issue a refund or credit note instead."
+            );
+        }
+        String cleanReason = (reason != null && !reason.isBlank()) ? reason.trim() : "Customer cancelled at counter";
+        order.setStatus("CANCELLED");
+        order.setRevision(order.getRevision() + 1);
+        order.touch();
+        order = orderRepo.save(order);
+
+        restoreRecipeIngredientsIfDeducted(order, actor.email());
+        cancelOpenKitchenTickets(order);
+        if (order.getTableId() != null) {
+            tableRepo.findByIdAndTenantId(order.getTableId(), actor.tenantId())
+                    .ifPresent(t -> tableSeatService.syncTableOccupancy(actor.tenantId(), t, false));
+        }
+        auditService.record(actor, actor.tenantId(), order.getBranchId(), "ORDER_DISCARDED", "Order", orderId,
+                cleanReason, oldStatus, "CANCELLED");
+        outboxService.recordAndBroadcast(actor.tenantId(), order.getBranchId(), "ORDER", order.getId(), order.getRevision(),
+                "OrderStatusChanged", "orders", Map.of("orderNumber", order.getOrderNumber(), "status", "CANCELLED"));
+        return order;
+    }
+
+    /**
+     * Cancels/discards a single item (or part of its quantity) from an active or kitchen order,
+     * recalculates order totals, removes/updates kitchen tickets, and auto-cancels the full order
+     * if the removed item was the last remaining item.
+     */
+    public Order removeOrderItem(
+            TenantPrincipal actor,
+            String orderId,
+            String lineId,
+            Integer quantityToRemove,
+            String reason) {
+        Order order = getAuthorizedOrder(actor, orderId);
+        String oldStatus = order.getStatus();
+        if ("BILLED".equals(oldStatus) || "PAID".equals(oldStatus) || "CANCELLED".equals(oldStatus)) {
+            throw ApiException.badRequest(
+                    "ORDER_CLOSED",
+                    "Items cannot be removed from a " + oldStatus.toLowerCase() + " order."
+            );
+        }
+
+        List<Order.OrderItemSnapshot> currentItems = order.getItems() != null ? order.getItems() : List.of();
+        Order.OrderItemSnapshot target = currentItems.stream()
+                .filter(i -> Objects.equals(lineId, i.getLineId()))
+                .findFirst()
+                .orElseThrow(() -> ApiException.notFound("ORDER_LINE_NOT_FOUND", "Order item not found."));
+
+        int removeQty = (quantityToRemove == null || quantityToRemove >= target.getQuantity())
+                ? target.getQuantity()
+                : Math.max(1, quantityToRemove);
+        int remainingQty = target.getQuantity() - removeQty;
+
+        List<Order.OrderItemSnapshot> updatedItems = new ArrayList<>();
+        for (Order.OrderItemSnapshot snap : currentItems) {
+            if (!Objects.equals(lineId, snap.getLineId())) {
+                updatedItems.add(snap);
+            } else if (remainingQty > 0) {
+                snap.setQuantity(remainingQty);
+                updatedItems.add(snap);
+            }
+        }
+
+        String cleanReason = (reason != null && !reason.isBlank())
+                ? reason.trim()
+                : "Cancelled item: " + target.getNameSnapshot();
+
+        if (updatedItems.isEmpty()) {
+            return discardActiveOrder(actor, orderId, cleanReason);
+        }
+
+        Branch branch = branchRepo.findByIdAndTenantId(order.getBranchId(), actor.tenantId()).orElse(null);
+        order.setItems(updatedItems);
+        order.setTotals(recalculateOrderTotals(order, branch, updatedItems));
+        order.setRevision(order.getRevision() + 1);
+        order.touch();
+        order = orderRepo.save(order);
+
+        if (!"DRAFT".equals(oldStatus) && !"HOLD".equals(oldStatus)) {
+            restoreSingleItemRecipeIngredients(order, target, removeQty, actor.email());
+            syncKitchenTicketsAfterItemRemoval(order, target, remainingQty, removeQty);
+        }
+        if (order.getTableId() != null) {
+            tableRepo.findByIdAndTenantId(order.getTableId(), actor.tenantId())
+                    .ifPresent(t -> tableSeatService.syncTableOccupancy(actor.tenantId(), t, false));
+        }
+        auditService.record(actor, actor.tenantId(), order.getBranchId(), "ORDER_ITEM_CANCELLED", "Order", orderId,
+                cleanReason + " (qty -" + removeQty + ")", oldStatus, order.getStatus());
+        outboxService.recordAndBroadcast(actor.tenantId(), order.getBranchId(), "ORDER", order.getId(), order.getRevision(),
+                "OrderUpdated", "orders", Map.of("orderNumber", order.getOrderNumber(), "status", order.getStatus()));
+        return order;
+    }
+
+    private Order.OrderTotals recalculateOrderTotals(
+            Order order,
+            Branch branch,
+            List<Order.OrderItemSnapshot> items) {
+        if (order.isComplimentary()) {
+            return complimentaryTotals(items);
+        }
+        long extraDiscount = order.isBogoApplied() ? computeBogoDiscount(items) : 0L;
+        return pricingEngine.calculateTotals(items, branch, order.getOrderType(), order.getDiscountPercentApplied(), extraDiscount);
     }
 
     private List<Order.OrderItemSnapshot> buildSnapshots(String tenantId, List<OrderPricingEngine.OrderLineInput> inputs, String orderType) {
@@ -290,24 +423,23 @@ public class OrderService {
         if (!"DRAFT".equals(order.getStatus())) {
             throw ApiException.badRequest("ORDER_NOT_DRAFT", "Only draft orders can be confirmed.");
         }
+        if (order.getTableId() != null) {
+            tableRepo.findByIdAndTenantId(order.getTableId(), actor.tenantId())
+                    .ifPresent(t -> tableSeatService.validateChairAvailability(t, order.getChairNumbers(), order.getId(), null, false));
+        }
         order.setStatus("CONFIRMED");
         order.touch();
-        order = orderRepo.save(order);
+        Order savedOrder = orderRepo.save(order);
 
-        if (order.getTableId() != null) {
-            String oid = order.getId();
-            tableRepo.findByIdAndTenantId(order.getTableId(), actor.tenantId()).ifPresent(t -> {
-                t.setStatus("OCCUPIED");
-                t.setActiveOrderId(oid);
-                if (t.getOccupiedSince() == null) t.setOccupiedSince(Instant.now());
-                tableRepo.save(t);
-            });
+        if (savedOrder.getTableId() != null) {
+            tableRepo.findByIdAndTenantId(savedOrder.getTableId(), actor.tenantId())
+                    .ifPresent(t -> tableSeatService.syncTableOccupancy(actor.tenantId(), t, false));
         }
-        dispatchKitchenTickets(order, order.getItems());
-        deductRecipeIngredients(order, order.getItems(), actor.email());
-        outboxService.recordAndBroadcast(actor.tenantId(), order.getBranchId(), "ORDER", order.getId(), 1, "OrderCreated", "orders",
-                Map.of("orderNumber", order.getOrderNumber(), "status", order.getStatus()));
-        return order;
+        dispatchKitchenTickets(savedOrder, savedOrder.getItems());
+        deductRecipeIngredients(savedOrder, savedOrder.getItems(), actor.email());
+        outboxService.recordAndBroadcast(actor.tenantId(), savedOrder.getBranchId(), "ORDER", savedOrder.getId(), 1, "OrderCreated", "orders",
+                Map.of("orderNumber", savedOrder.getOrderNumber(), "status", savedOrder.getStatus()));
+        return savedOrder;
     }
 
     public Order addItems(TenantPrincipal actor, String orderId, AddOrderItemsRequest req) {
@@ -352,15 +484,10 @@ public class OrderService {
 
         if ("CANCELLED".equals(newStatus) && !"CANCELLED".equals(oldStatus)) {
             restoreRecipeIngredientsIfDeducted(order, actor.email());
+            cancelOpenKitchenTickets(order);
             if (order.getTableId() != null) {
-                tableRepo.findByIdAndTenantId(order.getTableId(), actor.tenantId()).ifPresent(t -> {
-                    if (orderId.equals(t.getActiveOrderId())) {
-                        t.setStatus("AVAILABLE");
-                        t.setActiveOrderId(null);
-                        t.setOccupiedSince(null);
-                        tableRepo.save(t);
-                    }
-                });
+                tableRepo.findByIdAndTenantId(order.getTableId(), actor.tenantId())
+                        .ifPresent(t -> tableSeatService.syncTableOccupancy(actor.tenantId(), t, false));
             }
         }
         auditService.record(actor, actor.tenantId(), order.getBranchId(), "ORDER_STATUS_UPDATED", "Order", orderId,
@@ -377,10 +504,8 @@ public class OrderService {
         order = orderRepo.save(order);
 
         if (order.getTableId() != null) {
-            tableRepo.findByIdAndTenantId(order.getTableId(), actor.tenantId()).ifPresent(t -> {
-                t.setStatus("BILL_REQUESTED");
-                tableRepo.save(t);
-            });
+            tableRepo.findByIdAndTenantId(order.getTableId(), actor.tenantId())
+                    .ifPresent(t -> tableSeatService.syncTableOccupancy(actor.tenantId(), t, false));
         }
         outboxService.recordAndBroadcast(actor.tenantId(), order.getBranchId(), "ORDER", orderId, order.getRevision(), "BillRequested", "orders",
                 Map.of("orderNumber", order.getOrderNumber(), "tableNumber", order.getTableNumber() != null ? order.getTableNumber() : ""));
@@ -405,33 +530,43 @@ public class OrderService {
     }
 
     public Order transferTable(TenantPrincipal actor, String orderId, String targetTableId, String reason) {
+        return transferTable(actor, orderId, targetTableId, null, reason);
+    }
+
+    public Order transferTable(
+            TenantPrincipal actor,
+            String orderId,
+            String targetTableId,
+            List<Integer> targetChairNumbers,
+            String reason) {
         Order order = getAuthorizedOrder(actor, orderId);
         DiningTable target = tableRepo.findByIdAndTenantId(targetTableId, actor.tenantId())
                 .orElseThrow(() -> ApiException.notFound("TABLE_NOT_FOUND", "Target table not found."));
         if (!order.getBranchId().equals(target.getBranchId())) {
             throw ApiException.forbidden("BRANCH_MISMATCH", "Cannot transfer across branches.");
         }
+        List<Integer> chairs = tableSeatService.normalizeAndValidateChairs(target, targetChairNumbers);
+        tableSeatService.validateChairAvailability(target, chairs, order.getId(), null, false);
+
+        String oldTableId = order.getTableId();
         String oldTableNumber = order.getTableNumber();
-        if (order.getTableId() != null) {
-            tableRepo.findByIdAndTenantId(order.getTableId(), actor.tenantId()).ifPresent(oldTable -> {
-                oldTable.setStatus("AVAILABLE");
-                oldTable.setActiveOrderId(null);
-                oldTable.setOccupiedSince(null);
-                tableRepo.save(oldTable);
-            });
-        }
-        target.setStatus("OCCUPIED");
-        target.setActiveOrderId(order.getId());
-        target.setOccupiedSince(Instant.now());
-        tableRepo.save(target);
 
         order.setTableId(target.getId());
-        order.setTableNumber(target.getTableNumber());
+        order.setChairNumbers(chairs);
+        order.setTableNumber(tableSeatService.formatTableNumber(target, chairs));
         order.touch();
         order = orderRepo.save(order);
 
+        if (oldTableId != null && !oldTableId.equals(target.getId())) {
+            tableRepo.findByIdAndTenantId(oldTableId, actor.tenantId())
+                    .ifPresent(oldTable -> tableSeatService.syncTableOccupancy(actor.tenantId(), oldTable, false));
+        }
+        tableSeatService.syncTableOccupancy(actor.tenantId(), target, false);
+
         auditService.record(actor, actor.tenantId(), order.getBranchId(), "TABLE_TRANSFERRED", "Order", orderId,
-                reason != null ? reason : "Table transfer", oldTableNumber, target.getTableNumber());
+                reason != null ? reason : "Table transfer", oldTableNumber, order.getTableNumber());
+        outboxService.recordAndBroadcast(actor.tenantId(), order.getBranchId(), "ORDER", order.getId(), order.getRevision(),
+                "OrderUpdated", "orders", Map.of("orderNumber", order.getOrderNumber(), "status", order.getStatus()));
         return order;
     }
 
@@ -467,20 +602,16 @@ public class OrderService {
         if (remaining.isEmpty()) {
             source.setStatus("CANCELLED");
             source.setItems(List.of());
-            if (source.getTableId() != null) {
-                tableRepo.findByIdAndTenantId(source.getTableId(), actor.tenantId()).ifPresent(t -> {
-                    t.setStatus("AVAILABLE");
-                    t.setActiveOrderId(null);
-                    t.setOccupiedSince(null);
-                    tableRepo.save(t);
-                });
-            }
         } else {
             source.setItems(remaining);
             source.setTotals(pricingEngine.calculateTotals(remaining, branch, source.getOrderType(), source.getDiscountPercentApplied(), 0L));
         }
         source.touch();
         orderRepo.save(source);
+        if (remaining.isEmpty() && source.getTableId() != null) {
+            tableRepo.findByIdAndTenantId(source.getTableId(), actor.tenantId())
+                    .ifPresent(t -> tableSeatService.syncTableOccupancy(actor.tenantId(), t, false));
+        }
 
         Order targetOrder;
         if (targetTable.getActiveOrderId() != null && !targetTable.getActiveOrderId().isBlank()) {
@@ -497,6 +628,7 @@ public class OrderService {
             targetOrder.touch();
             targetOrder = orderRepo.save(targetOrder);
         } else {
+            tableSeatService.validateChairAvailability(targetTable, List.of(), null, null, false);
             long seq = orderRepo.countByTenantIdAndBranchId(actor.tenantId(), source.getBranchId()) + 1;
             String orderNum = (branch != null ? branch.getCode() : "BR") + "-" + String.format("%04d", seq);
             targetOrder = new Order();
@@ -513,10 +645,7 @@ public class OrderService {
             targetOrder.setCreatedByName(actor.fullName());
             targetOrder.setKotCount(1);
             targetOrder = orderRepo.save(targetOrder);
-            targetTable.setStatus("OCCUPIED");
-            targetTable.setActiveOrderId(targetOrder.getId());
-            if (targetTable.getOccupiedSince() == null) targetTable.setOccupiedSince(Instant.now());
-            tableRepo.save(targetTable);
+            tableSeatService.syncTableOccupancy(actor.tenantId(), targetTable, false);
         }
         auditService.record(actor, actor.tenantId(), source.getBranchId(), "ORDER_ITEMS_MOVED", "Order", sourceOrderId,
                 reason != null ? reason : "Moved items to table " + targetTable.getTableNumber(), source.getTableNumber(), targetTable.getTableNumber());
@@ -540,6 +669,94 @@ public class OrderService {
             throw ApiException.forbidden("BRANCH_ACCESS_DENIED", "You do not have access to this branch order.");
         }
         return order;
+    }
+
+    private void syncKitchenTicketsAfterItemRemoval(
+            Order order,
+            Order.OrderItemSnapshot target,
+            int remainingQty,
+            int removeQty) {
+        List<KitchenTicket> tickets = ticketRepo.findByTenantIdAndBranchIdAndOrderId(
+                order.getTenantId(), order.getBranchId(), order.getId());
+        int toDeduct = removeQty;
+        for (KitchenTicket kt : tickets) {
+            if ("COMPLETED".equals(kt.getStatus()) || "CANCELLED".equals(kt.getStatus())) {
+                continue;
+            }
+            if (toDeduct <= 0) break;
+            List<KitchenTicket.TicketItem> nextItems = new ArrayList<>();
+            boolean changed = false;
+            for (KitchenTicket.TicketItem ti : kt.getItems()) {
+                boolean matches = Objects.equals(target.getLineId(), ti.getLineId())
+                        || (ti.getLineId() == null
+                                && Objects.equals(target.getNameSnapshot(), ti.getName())
+                                && Objects.equals(target.getVariantName(), ti.getVariantName()));
+                if (matches && toDeduct > 0) {
+                    changed = true;
+                    int nextItemQty = ti.getQuantity() - toDeduct;
+                    toDeduct = Math.max(0, toDeduct - ti.getQuantity());
+                    if (nextItemQty > 0) {
+                        ti.setQuantity(nextItemQty);
+                        nextItems.add(ti);
+                    }
+                } else {
+                    nextItems.add(ti);
+                }
+            }
+            if (!changed) continue;
+            kt.setItems(nextItems);
+            kt.setRevision(kt.getRevision() + 1);
+            kt.touch();
+            if (nextItems.isEmpty()) {
+                kt.setStatus("CANCELLED");
+                KitchenTicket savedKt = ticketRepo.save(kt);
+                outboxService.recordAndBroadcast(
+                        order.getTenantId(), order.getBranchId(), "KITCHEN_TICKET", savedKt.getId(),
+                        savedKt.getRevision(), "KitchenTicketCancelled", "kitchen",
+                        Map.of(
+                                "ticketNumber", savedKt.getTicketNumber(),
+                                "station", savedKt.getStation() != null ? savedKt.getStation() : "MAIN_KITCHEN",
+                                "orderNumber", order.getOrderNumber(),
+                                "status", "CANCELLED"
+                        )
+                );
+            } else {
+                KitchenTicket savedKt = ticketRepo.save(kt);
+                outboxService.recordAndBroadcast(
+                        order.getTenantId(), order.getBranchId(), "KITCHEN_TICKET", savedKt.getId(),
+                        savedKt.getRevision(), "KitchenTicketUpdated", "kitchen",
+                        Map.of(
+                                "ticketNumber", savedKt.getTicketNumber(),
+                                "station", savedKt.getStation() != null ? savedKt.getStation() : "MAIN_KITCHEN",
+                                "orderNumber", order.getOrderNumber(),
+                                "removedLineId", target.getLineId() != null ? target.getLineId() : "",
+                                "remainingQty", remainingQty
+                        )
+                );
+            }
+        }
+    }
+
+    private void cancelOpenKitchenTickets(Order order) {
+        List<KitchenTicket> openTickets = ticketRepo.findByTenantIdAndBranchIdAndOrderId(
+                order.getTenantId(), order.getBranchId(), order.getId());
+        for (KitchenTicket kt : openTickets) {
+            if (!"COMPLETED".equals(kt.getStatus()) && !"CANCELLED".equals(kt.getStatus())) {
+                kt.setStatus("CANCELLED");
+                kt.touch();
+                KitchenTicket savedKt = ticketRepo.save(kt);
+                outboxService.recordAndBroadcast(
+                        order.getTenantId(), order.getBranchId(), "KITCHEN_TICKET", savedKt.getId(),
+                        savedKt.getRevision(), "KitchenTicketCancelled", "kitchen",
+                        Map.of(
+                                "ticketNumber", savedKt.getTicketNumber(),
+                                "station", savedKt.getStation() != null ? savedKt.getStation() : "MAIN_KITCHEN",
+                                "orderNumber", order.getOrderNumber(),
+                                "status", "CANCELLED"
+                        )
+                );
+            }
+        }
     }
 
     private void dispatchKitchenTickets(Order order, List<Order.OrderItemSnapshot> itemsToRoute) {
@@ -615,19 +832,60 @@ public class OrderService {
         }
     }
 
+    private void restoreSingleItemRecipeIngredients(
+            Order order,
+            Order.OrderItemSnapshot item,
+            int removedQty,
+            String actorEmail) {
+        if (order == null || item == null || removedQty <= 0 || order.getOrderNumber() == null) return;
+        recipeRepo.findByTenantIdAndMenuItemId(order.getTenantId(), item.getMenuItemId()).ifPresent(recipe -> {
+            for (Recipe.RecipeLine line : recipe.getLines()) {
+                ingredientRepo.findByIdAndTenantId(line.getIngredientId(), order.getTenantId()).ifPresent(ing -> {
+                    if (!order.getBranchId().equals(ing.getBranchId())) return;
+                    double restoreQty = line.getQuantityPerServing() * removedQty;
+                    if (restoreQty <= 0) return;
+                    ing.setCurrentQuantity(ing.getCurrentQuantity() + restoreQty);
+                    ing.touch();
+                    ingredientRepo.save(ing);
+
+                    StockMovement mv = new StockMovement();
+                    mv.setTenantId(order.getTenantId());
+                    mv.setBranchId(order.getBranchId());
+                    mv.setIngredientId(ing.getId());
+                    mv.setIngredientName(ing.getName());
+                    mv.setMovementType("ITEM_CANCEL_RESTORE");
+                    mv.setDeltaQuantity(restoreQty);
+                    mv.setUnit(ing.getUnit());
+                    mv.setReferenceId(order.getOrderNumber());
+                    mv.setReason("Stock restored on item cancel: " + item.getNameSnapshot());
+                    mv.setRecordedBy(actorEmail);
+                    stockMovementRepo.save(mv);
+                });
+            }
+        });
+    }
+
     public void restoreRecipeIngredientsIfDeducted(Order order, String actorEmail) {
         if (order == null || order.getOrderNumber() == null) return;
         if (stockMovementRepo.existsByTenantIdAndReferenceIdAndMovementType(
                 order.getTenantId(), order.getOrderNumber(), "VOID_RESTORE")) {
             return;
         }
-        List<StockMovement> deducted = stockMovementRepo.findByTenantIdAndReferenceIdAndMovementType(
-                order.getTenantId(), order.getOrderNumber(), "ORDER_DEDUCTION");
-        for (StockMovement d : deducted) {
-            double restoreQty = Math.abs(d.getDeltaQuantity());
-            if (restoreQty <= 0) continue;
-            ingredientRepo.findByIdAndTenantId(d.getIngredientId(), order.getTenantId()).ifPresent(ing -> {
-                ing.setCurrentQuantity(ing.getCurrentQuantity() + restoreQty);
+        Map<String, Double> alreadyRestored = new HashMap<>();
+        for (StockMovement prev : stockMovementRepo.findByTenantIdAndReferenceIdAndMovementType(
+                order.getTenantId(), order.getOrderNumber(), "ITEM_CANCEL_RESTORE")) {
+            alreadyRestored.merge(prev.getIngredientId(), Math.abs(prev.getDeltaQuantity()), Double::sum);
+        }
+        Map<String, Double> deductedTotals = new HashMap<>();
+        for (StockMovement d : stockMovementRepo.findByTenantIdAndReferenceIdAndMovementType(
+                order.getTenantId(), order.getOrderNumber(), "ORDER_DEDUCTION")) {
+            deductedTotals.merge(d.getIngredientId(), Math.abs(d.getDeltaQuantity()), Double::sum);
+        }
+        for (Map.Entry<String, Double> entry : deductedTotals.entrySet()) {
+            double remainingToRestore = entry.getValue() - alreadyRestored.getOrDefault(entry.getKey(), 0.0);
+            if (remainingToRestore <= 0.00001) continue;
+            ingredientRepo.findByIdAndTenantId(entry.getKey(), order.getTenantId()).ifPresent(ing -> {
+                ing.setCurrentQuantity(ing.getCurrentQuantity() + remainingToRestore);
                 ing.touch();
                 ingredientRepo.save(ing);
 
@@ -637,7 +895,7 @@ public class OrderService {
                 mv.setIngredientId(ing.getId());
                 mv.setIngredientName(ing.getName());
                 mv.setMovementType("VOID_RESTORE");
-                mv.setDeltaQuantity(restoreQty);
+                mv.setDeltaQuantity(remainingToRestore);
                 mv.setUnit(ing.getUnit());
                 mv.setReferenceId(order.getOrderNumber());
                 mv.setReason("Stock restored on cancelled order " + order.getOrderNumber());
