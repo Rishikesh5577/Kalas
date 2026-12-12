@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Edit3,
   Search,
@@ -21,6 +21,7 @@ import { Modal } from './core/ui';
 export interface PosCartLine {
   id: string;
   menuItem: MenuItemDto;
+  addonOnly?: boolean;
   variantId?: string;
   variantName?: string;
   modifierIds: string[];
@@ -70,6 +71,8 @@ export function PosBillingScreen({
   onSelectOrderType,
   onOpenTableView,
   onPickItem,
+  onPickVariant,
+  onOpenCustomize,
   onUpdateQty,
   onRemoveLine,
   onUpdateMeta,
@@ -88,6 +91,8 @@ export function PosBillingScreen({
   onSelectOrderType: (ot: OrderType) => void;
   onOpenTableView: () => void;
   onPickItem: (item: MenuItemDto) => void;
+  onPickVariant?: (item: MenuItemDto, variant: { id: string; name: string; priceDeltaMinor: number }) => void;
+  onOpenCustomize?: (item: MenuItemDto) => void;
   onUpdateQty: (lineId: string, delta: number) => void;
   onRemoveLine: (lineId: string) => void;
   onUpdateMeta: (patch: Partial<PosOrderMetaState>) => void;
@@ -106,6 +111,56 @@ export function PosBillingScreen({
   const [discountModal, setDiscountModal] = useState(false);
 
   const searchRef = useRef<HTMLInputElement>(null);
+  const cartLinesRef = useRef<HTMLDivElement>(null);
+  const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const prevCartSnapshotRef = useRef<Map<string, number>>(new Map(cart.map((c) => [c.id, c.quantity])));
+  const internalQtyChangeRef = useRef<string | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
+  const [flashLineId, setFlashLineId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const prevMap = prevCartSnapshotRef.current;
+    const nextMap = new Map(cart.map((c) => [c.id, c.quantity]));
+    const addedLine = cart.find((c) => !prevMap.has(c.id));
+    const incrementedFromMenu = !addedLine
+      ? cart.find((c) => {
+          const prevQty = prevMap.get(c.id);
+          return prevQty !== undefined && c.quantity > prevQty && internalQtyChangeRef.current !== c.id;
+        })
+      : undefined;
+
+    internalQtyChangeRef.current = null;
+    prevCartSnapshotRef.current = nextMap;
+
+    if (!addedLine && !incrementedFromMenu) return;
+
+    const raf = window.requestAnimationFrame(() => {
+      const targetId = addedLine ? (cart[cart.length - 1]?.id ?? addedLine.id) : incrementedFromMenu!.id;
+      if (addedLine && cartLinesRef.current) {
+        cartLinesRef.current.scrollTo({ top: cartLinesRef.current.scrollHeight, behavior: 'smooth' });
+      } else if (incrementedFromMenu) {
+        rowRefs.current[incrementedFromMenu.id]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+      setFlashLineId(targetId);
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+      }
+      flashTimerRef.current = window.setTimeout(() => {
+        setFlashLineId(null);
+        flashTimerRef.current = null;
+      }, 750);
+    });
+
+    return () => window.cancelAnimationFrame(raf);
+  }, [cart]);
+
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+      }
+    };
+  }, []);
 
   const selectedTable = tables.find((t) => t.id === selectedTableId) ?? null;
 
@@ -270,6 +325,125 @@ export function PosBillingScreen({
           {filteredItems.map((item) => {
             const diet = item.dietaryType ?? (item.vegetarian ? 'VEG' : 'NON_VEG');
             const dietClass = diet === 'NON_VEG' ? 'non-veg' : diet === 'EGG' ? 'egg' : '';
+            const hasVariants = Boolean(item.variants && item.variants.length > 0);
+            const hasAddons = Boolean((item.addonGroups && item.addonGroups.length > 0) || (item.modifiers && item.modifiers.length > 0));
+
+            if ((hasVariants && onPickVariant) || (hasAddons && onOpenCustomize)) {
+              return (
+                <div
+                  key={item.id}
+                  className={`pp-item-tile ${dietClass} ${!item.available ? 'unavailable' : ''}`}
+                  style={{ cursor: 'default', gap: 6, width: '100%' }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'nowrap', gap: 6, width: '100%' }}>
+                    <div
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        fontWeight: 600,
+                        fontSize: 13,
+                        color: '#1f2937',
+                        lineHeight: 1.25,
+                        cursor: !hasVariants && item.available ? 'pointer' : 'default',
+                      }}
+                      onClick={() => {
+                        if (!hasVariants && item.available) onPickItem(item);
+                      }}
+                    >
+                      {item.name}
+                      {!hasVariants && (
+                        <span style={{ marginLeft: 6, fontSize: 11, color: '#6b7280', fontWeight: 500 }}>
+                          ({formatMoneyMinor(getChannelPriceMinor(item), item.currency)})
+                        </span>
+                      )}
+                    </div>
+                    {!hasVariants && (
+                      <button
+                        type="button"
+                        disabled={!item.available}
+                        title={`Add ${item.name}`}
+                        style={{
+                          width: 22,
+                          height: 22,
+                          borderRadius: 4,
+                          border: 'none',
+                          background: 'transparent',
+                          color: '#d92b2b',
+                          fontWeight: 800,
+                          fontSize: 18,
+                          lineHeight: 1,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          cursor: item.available ? 'pointer' : 'not-allowed',
+                          flexShrink: 0,
+                        }}
+                        onClick={() => onPickItem(item)}
+                      >
+                        +
+                      </button>
+                    )}
+                  </div>
+                  {hasVariants && onPickVariant && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5, width: '100%' }}>
+                      {item.variants.map((v) => {
+                        const vPrice = Math.max(0, getChannelPriceMinor(item) + v.priceDeltaMinor);
+                        return (
+                          <button
+                            key={v.id}
+                            type="button"
+                            disabled={!item.available}
+                            style={{
+                              width: '100%',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 6,
+                              border: 'none',
+                              background: '#d92b2b',
+                              color: '#ffffff',
+                              borderRadius: 4,
+                              padding: '5px 8px',
+                              fontSize: 11,
+                              fontWeight: 600,
+                              cursor: item.available ? 'pointer' : 'not-allowed',
+                              lineHeight: 1.2,
+                              textAlign: 'left',
+                            }}
+                            onClick={() => onPickVariant(item, v)}
+                          >
+                            <span>+ {v.name}</span>
+                            <span style={{ flexShrink: 0 }}>{formatMoneyMinor(vPrice, item.currency)}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {hasAddons && onOpenCustomize && item.available && (
+                    <button
+                      type="button"
+                      title="Customize Addons / Note"
+                      style={{
+                        width: '100%',
+                        border: 'none',
+                        background: '#111827',
+                        color: '#ffffff',
+                        borderRadius: 4,
+                        padding: '5px 8px',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        textAlign: 'center',
+                      }}
+                      onClick={() => onOpenCustomize(item)}
+                    >
+                      + Addons
+                    </button>
+                  )}
+                </div>
+              );
+            }
+
             return (
               <button
                 key={item.id}
@@ -326,7 +500,9 @@ export function PosBillingScreen({
           <button type="button" className="pp-meta-btn" onClick={onOpenTableView} title="Switch Table">
             <Utensils size={14} />
             <strong style={{ color: '#d92b2b' }}>
-              {orderType === 'DINE_IN' ? (selectedTable ? selectedTable.tableNumber : 'Walk-In') : orderType}
+              {orderType === 'DINE_IN'
+                ? (selectedTable ? selectedTable.tableNumber : (editingOrder?.tableNumber || 'NA'))
+                : (orderType === 'TAKEAWAY' ? 'Pick Up' : 'Delivery')}
             </strong>
           </button>
           <button type="button" className="pp-meta-btn" onClick={() => setCustomerModal(true)} title="Guest Details">
@@ -346,7 +522,7 @@ export function PosBillingScreen({
             <span>{meta.assignedWaiterName ? meta.assignedWaiterName.split(' ')[0] : 'Waiter'}</span>
           </button>
           <div className="pp-floor-pill">
-            {selectedTable ? selectedTable.sectionName : (orderType === 'DELIVERY' ? 'Delivery' : 'Counter')}
+            {selectedTable ? selectedTable.sectionName : (orderType === 'DINE_IN' ? 'No Table' : orderType === 'DELIVERY' ? 'Delivery' : 'Pick Up')}
           </div>
         </div>
 
@@ -360,6 +536,7 @@ export function PosBillingScreen({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
+              flexShrink: 0,
             }}
           >
             <span>
@@ -381,28 +558,48 @@ export function PosBillingScreen({
           <span style={{ textAlign: 'right' }}>Price</span>
         </div>
 
-        <div className="pp-cart-lines">
-          {editingOrder && editingOrder.items.map((snap) => (
-            <div key={snap.lineId} className="pp-cart-row" style={{ background: '#fafafa', opacity: 0.9 }}>
-              <span className="k-badge k-badge-info" style={{ padding: '2px 4px', fontSize: 9 }}>KOT</span>
-              <div>
-                <div style={{ fontWeight: 600 }}>
-                  {snap.nameSnapshot}
-                  {snap.variantName ? ` (${snap.variantName})` : ''}
+        <div className="pp-cart-lines" ref={cartLinesRef}>
+          {editingOrder && editingOrder.items.map((snap) => {
+            const isAddonSnap = snap.unitPriceMinor === 0 && Boolean(snap.variantName?.startsWith('Extra · '));
+            return (
+              <div key={snap.lineId} className="pp-cart-row" style={{ background: '#fafafa', opacity: 0.9 }}>
+                <span className="k-badge k-badge-info" style={{ padding: '2px 4px', fontSize: 9 }}>KOT</span>
+                <div>
+                  <div style={{ fontWeight: 600 }}>
+                    {isAddonSnap
+                      ? snap.nameSnapshot
+                      : `${snap.nameSnapshot}${snap.variantName ? ` (${snap.variantName})` : ''}`}
+                  </div>
+                  {isAddonSnap ? (
+                    <div style={{ fontSize: 11, color: '#6b7280' }}>
+                      Extra Addon · {snap.variantName?.replace(/^Extra · /, '')}
+                    </div>
+                  ) : (
+                    snap.modifiers && snap.modifiers.length > 0 && (
+                      <div style={{ fontSize: 11, color: '#6b7280' }}>+ {snap.modifiers.map((m) => m.name).join(', ')}</div>
+                    )
+                  )}
                 </div>
-                {snap.modifiers && snap.modifiers.length > 0 && (
-                  <div style={{ fontSize: 11, color: '#6b7280' }}>+ {snap.modifiers.map((m) => m.name).join(', ')}</div>
-                )}
+                <div style={{ textAlign: 'center', fontWeight: 700 }}>{snap.quantity}</div>
+                <div style={{ textAlign: 'right' }}>
+                  <strong>{formatMoneyMinor((snap.unitPriceMinor + snap.modifierTotalMinor) * snap.quantity)}</strong>
+                </div>
               </div>
-              <div style={{ textAlign: 'center', fontWeight: 700 }}>{snap.quantity}</div>
-              <div style={{ textAlign: 'right' }}>
-                <strong>{formatMoneyMinor((snap.unitPriceMinor + snap.modifierTotalMinor) * snap.quantity)}</strong>
-              </div>
-            </div>
-          ))}
+            );
+          })}
 
           {cart.map((line) => (
-            <div key={line.id} className="pp-cart-row">
+            <div
+              key={line.id}
+              ref={(el) => {
+                rowRefs.current[line.id] = el;
+              }}
+              className="pp-cart-row"
+              style={{
+                background: flashLineId === line.id ? '#fff1f2' : undefined,
+                transition: 'background-color 0.35s ease',
+              }}
+            >
               <button
                 type="button"
                 className="pp-remove-x"
@@ -413,11 +610,16 @@ export function PosBillingScreen({
               </button>
               <div>
                 <div style={{ fontWeight: 600, color: '#111827' }}>
-                  {line.menuItem.name}
-                  {line.variantName ? ` (${line.variantName})` : ''}
+                  {line.addonOnly
+                    ? line.addonNames.join(', ')
+                    : `${line.menuItem.name}${line.variantName ? ` (${line.variantName})` : ''}`}
                 </div>
-                {line.addonNames.length > 0 && (
-                  <div style={{ fontSize: 11, color: '#4b5563' }}>+ {line.addonNames.join(', ')}</div>
+                {line.addonOnly ? (
+                  <div style={{ fontSize: 11, color: '#6b7280' }}>Extra Addon · {line.menuItem.name}</div>
+                ) : (
+                  line.addonNames.length > 0 && (
+                    <div style={{ fontSize: 11, color: '#4b5563' }}>+ {line.addonNames.join(', ')}</div>
+                  )
                 )}
                 {line.notes && (
                   <div style={{ fontSize: 11, color: '#b45309' }}>Note: {line.notes}</div>
@@ -425,9 +627,25 @@ export function PosBillingScreen({
               </div>
               <div style={{ display: 'flex', justifyContent: 'center' }}>
                 <div className="pp-qty-step">
-                  <button type="button" onClick={() => onUpdateQty(line.id, -1)}>−</button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      internalQtyChangeRef.current = line.id;
+                      onUpdateQty(line.id, -1);
+                    }}
+                  >
+                    −
+                  </button>
                   <span>{line.quantity}</span>
-                  <button type="button" onClick={() => onUpdateQty(line.id, 1)}>+</button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      internalQtyChangeRef.current = line.id;
+                      onUpdateQty(line.id, 1);
+                    }}
+                  >
+                    +
+                  </button>
                 </div>
               </div>
               <div style={{ textAlign: 'right' }}>

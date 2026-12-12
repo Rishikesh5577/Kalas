@@ -10,6 +10,7 @@ import {
   Flame,
   Lock,
   LogOut,
+  Menu,
   Plus,
   Power,
   RefreshCw,
@@ -17,6 +18,7 @@ import {
   ShoppingBag,
   User,
   Utensils,
+  X,
 } from 'lucide-react';
 import './posStyles.css';
 import {
@@ -104,6 +106,7 @@ export default function App() {
 
   const [view, setView] = usePanelRoute(POS_ROUTES, 'tables');
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [billSearch, setBillSearch] = useState('');
   const [pwOpen, setPwOpen] = useState(false);
   const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
@@ -183,7 +186,7 @@ export default function App() {
     setCart([]);
   }, [activeBranchId]);
 
-  const { connected } = useRealtimeBranch({
+  useRealtimeBranch({
     accessToken,
     branchId: activeBranchId || null,
     topics: ['orders', 'kitchen'],
@@ -247,14 +250,6 @@ export default function App() {
       pushToast(`${item.name} is sold out`, 'error');
       return;
     }
-    const hasChoices =
-      (item.variants && item.variants.length > 0) ||
-      (item.addonGroups && item.addonGroups.length > 0) ||
-      (item.modifiers && item.modifiers.length > 0);
-    if (hasChoices) {
-      setModalItem(item);
-      return;
-    }
     const price = getChannelPriceMinor(item, orderType);
     setCart((prev) => {
       const idx = prev.findIndex((c) => c.menuItem.id === item.id && !c.variantId && c.modifierIds.length === 0 && !c.notes);
@@ -278,21 +273,72 @@ export default function App() {
     });
   };
 
-  const handleSaveVariantAddon = (sel: SelectedLineResult) => {
-    setCart((prev) => [
-      ...prev,
-      {
-        id: `line-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        menuItem: sel.menuItem,
-        variantId: sel.variantId,
-        variantName: sel.variantName,
-        modifierIds: sel.modifierIds,
-        addonNames: sel.addonNames,
-        quantity: 1,
-        unitPriceMinor: sel.unitPriceMinor,
-        notes: sel.notes,
-      },
-    ]);
+  const handlePickVariant = (item: MenuItemDto, variant: { id: string; name: string; priceDeltaMinor: number }) => {
+    if (!item.available) {
+      pushToast(`${item.name} is sold out`, 'error');
+      return;
+    }
+    const price = Math.max(0, getChannelPriceMinor(item, orderType) + variant.priceDeltaMinor);
+    setCart((prev) => {
+      const idx = prev.findIndex(
+        (c) => c.menuItem.id === item.id && c.variantId === variant.id && c.modifierIds.length === 0 && !c.notes
+      );
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = { ...next[idx], quantity: next[idx].quantity + 1 };
+        return next;
+      }
+      return [
+        ...prev,
+        {
+          id: `line-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          menuItem: item,
+          variantId: variant.id,
+          variantName: variant.name,
+          modifierIds: [],
+          addonNames: [],
+          quantity: 1,
+          unitPriceMinor: price,
+          notes: '',
+        },
+      ];
+    });
+  };
+
+  const handleSaveVariantAddon = (selectionOrList: SelectedLineResult | SelectedLineResult[]) => {
+    const selections = Array.isArray(selectionOrList) ? selectionOrList : [selectionOrList];
+    setCart((prev) => {
+      const next = [...prev];
+      const baseTs = Date.now();
+      selections.forEach((sel, offset) => {
+        const key = [...sel.modifierIds].sort().join(',');
+        if (sel.addonOnly) {
+          const idx = next.findIndex(
+            (c) =>
+              c.addonOnly &&
+              c.menuItem.id === sel.menuItem.id &&
+              [...c.modifierIds].sort().join(',') === key
+          );
+          if (idx >= 0) {
+            next[idx] = { ...next[idx], quantity: next[idx].quantity + 1 };
+            return;
+          }
+        }
+        next.push({
+          id: `line-${baseTs}-${offset}-${Math.random().toString(36).slice(2, 6)}`,
+          menuItem: sel.menuItem,
+          addonOnly: sel.addonOnly,
+          variantId: sel.variantId,
+          variantName: sel.variantName,
+          modifierIds: sel.modifierIds,
+          addonNames: sel.addonNames,
+          quantity: 1,
+          unitPriceMinor: sel.unitPriceMinor,
+          notes: sel.notes,
+        });
+      });
+      return next;
+    });
     setModalItem(null);
   };
 
@@ -301,15 +347,17 @@ export default function App() {
     setSelectedTableId(table?.id ?? ord.tableId ?? '');
     const isEditableHold = ord.status === 'HOLD' || ord.status === 'DRAFT';
     if (isEditableHold) {
-      const hydrated: PosCartLine[] = ord.items.map((snap, idx) => {
+      const hydrated: PosCartLine[] = ord.items.flatMap<PosCartLine>((snap, idx) => {
         const matchedMenu = menuItems.find((m) => m.id === snap.menuItemId);
-        const matchedVariant = matchedMenu?.variants?.find((v) => v.name === snap.variantName);
-        const unit = snap.unitPriceMinor + snap.modifierTotalMinor;
+        const isAddonOnlySnap = snap.unitPriceMinor === 0 && Boolean(snap.variantName?.startsWith('Extra · '));
+        const baseItemName = isAddonOnlySnap
+          ? snap.variantName!.replace(/^Extra · /, '')
+          : snap.nameSnapshot;
         const fallbackItem: MenuItemDto = matchedMenu ?? {
           id: snap.menuItemId,
           tenantId: ord.tenantId,
           categoryId: '',
-          name: snap.nameSnapshot,
+          name: baseItemName,
           description: '',
           basePriceMinor: snap.unitPriceMinor,
           currency: ord.totals.currency || 'INR',
@@ -321,17 +369,32 @@ export default function App() {
           variants: [],
           modifiers: [],
         };
-        return {
+        if (isAddonOnlySnap && (snap.modifiers?.length ?? 0) > 0) {
+          return snap.modifiers.map((m, modIdx) => ({
+            id: `hold-${snap.lineId || idx}-${modIdx}`,
+            menuItem: fallbackItem,
+            addonOnly: true,
+            modifierIds: [m.id],
+            addonNames: [m.name],
+            quantity: snap.quantity,
+            unitPriceMinor: m.priceMinor,
+            notes: snap.notes ?? '',
+          }));
+        }
+        const matchedVariant = matchedMenu?.variants?.find((v) => v.name === snap.variantName);
+        const unit = snap.unitPriceMinor + snap.modifierTotalMinor;
+        return [{
           id: `hold-${snap.lineId || idx}`,
           menuItem: fallbackItem,
-          variantId: matchedVariant?.id,
-          variantName: snap.variantName,
+          addonOnly: isAddonOnlySnap,
+          variantId: isAddonOnlySnap ? undefined : matchedVariant?.id,
+          variantName: isAddonOnlySnap ? undefined : snap.variantName,
           modifierIds: (snap.modifiers ?? []).map((m) => m.id),
           addonNames: (snap.modifiers ?? []).map((m) => m.name),
           quantity: snap.quantity,
           unitPriceMinor: unit,
           notes: snap.notes ?? '',
-        };
+        }];
       });
       setEditingOrder({ ...ord, items: [] });
       setCart(hydrated);
@@ -390,6 +453,7 @@ export default function App() {
       modifierIds: c.modifierIds,
       quantity: c.quantity,
       notes: c.notes || undefined,
+      addonOnly: Boolean(c.addonOnly),
     })),
   });
 
@@ -568,7 +632,6 @@ export default function App() {
 
   const holdOrders = orders.filter((o) => o.status === 'HOLD' || o.status === 'DRAFT');
   const activeOrdersList = orders.filter((o) => !['PAID', 'CANCELLED'].includes(o.status));
-  const readyKotsCount = tickets.filter((kt) => kt.status === 'READY').length;
   const openKotsCount = tickets.filter((kt) => kt.status !== 'COMPLETED').length;
   const unpaidBillsCount = invoices.filter(
     (i) => i.status !== 'PAID' && i.status !== 'REFUNDED' && i.status !== 'CREDITED' && i.totalMinor > i.paidMinor
@@ -586,19 +649,20 @@ export default function App() {
     { id: 'sync', label: 'Offline Sync Queue', icon: <RefreshCw size={18} />, badge: offline.queue.length },
   ];
 
-  const activeNavLabel =
-    navItems.find((n) => n.id === view)?.label ??
-    (view === 'billing' ? 'POS Order & Billing' : view === 'part-payment' ? 'Split / Part Payment' : 'KalasPOS');
+  const showFullNav = sidebarExpanded || mobileDrawerOpen;
 
   return (
-    <div className="pp-pos-shell">
-      {/* Persistent Collapsible Sidebar (Icons always visible + Expand button) */}
-      <aside className={`pp-sidebar no-print ${sidebarExpanded ? 'expanded' : ''}`}>
+    <div className={`pp-pos-shell ${view === 'billing' ? 'is-billing' : ''}`}>
+      {mobileDrawerOpen && (
+        <div className="pp-mobile-backdrop no-print" onClick={() => setMobileDrawerOpen(false)} />
+      )}
+      {/* Persistent Collapsible Sidebar (Desktop rail/expanded, Mobile slide-out drawer) */}
+      <aside className={`pp-sidebar no-print ${sidebarExpanded ? 'expanded' : ''} ${mobileDrawerOpen ? 'mobile-open' : ''}`}>
         <div
           className="pp-sidebar-head"
-          style={{ justifyContent: sidebarExpanded ? 'space-between' : 'center', padding: sidebarExpanded ? '0 12px' : 0 }}
+          style={{ justifyContent: showFullNav ? 'space-between' : 'center', padding: showFullNav ? '0 12px' : 0 }}
         >
-          {sidebarExpanded ? (
+          {showFullNav ? (
             <>
               <div style={{ minWidth: 0 }}>
                 <div className="pp-brand" style={{ fontSize: 16 }}>Kalas POS</div>
@@ -608,12 +672,21 @@ export default function App() {
               </div>
               <button
                 type="button"
-                className="pp-icon-btn"
+                className="pp-icon-btn pp-desktop-only"
                 style={{ width: 28, height: 28, flexShrink: 0 }}
                 title="Collapse Sidebar"
                 onClick={() => setSidebarExpanded(false)}
               >
                 <ChevronLeft size={17} />
+              </button>
+              <button
+                type="button"
+                className="pp-icon-btn pp-mobile-only"
+                style={{ width: 28, height: 28, flexShrink: 0 }}
+                title="Close Menu"
+                onClick={() => setMobileDrawerOpen(false)}
+              >
+                <X size={17} />
               </button>
             </>
           ) : (
@@ -642,7 +715,7 @@ export default function App() {
           )}
         </div>
 
-        {sidebarExpanded && branches.length > 1 && (
+        {showFullNav && branches.length > 1 && (
           <div style={{ padding: '8px 10px', borderBottom: '1px solid #e5e7eb' }}>
             <select
               className="k-select"
@@ -667,16 +740,18 @@ export default function App() {
                 key={item.id}
                 type="button"
                 className={`pp-snav-item ${view === item.id ? 'active' : ''}`}
-                title={!sidebarExpanded ? (count > 0 ? `${item.label} (${count})` : item.label) : undefined}
+                title={!showFullNav ? (count > 0 ? `${item.label} (${count})` : item.label) : undefined}
                 onClick={() => {
-                  if (item.id === 'billing' && !editingOrder && !selectedTableId && cart.length === 0 && orderType === 'DINE_IN') {
-                    setOrderType('TAKEAWAY');
+                  if (item.id === 'billing' && !editingOrder && cart.length === 0) {
+                    setSelectedTableId('');
+                    setOrderType('DINE_IN');
                   }
                   setView(item.id);
+                  setMobileDrawerOpen(false);
                 }}
               >
                 {item.icon}
-                {sidebarExpanded ? (
+                {showFullNav ? (
                   <>
                     <span>{item.label}</span>
                     {count > 0 && <span className="pp-snav-badge">{count}</span>}
@@ -690,13 +765,21 @@ export default function App() {
         </nav>
 
         <div className="pp-sidebar-foot">
-          {sidebarExpanded ? (
+          {showFullNav ? (
             <>
               <div style={{ padding: '4px 6px', fontSize: 12 }}>
                 <div style={{ fontWeight: 700, color: '#111827' }}>{user.fullName}</div>
                 <div className="k-muted" style={{ fontSize: 11 }}>{user.activeRole}</div>
               </div>
-              <button type="button" className="pp-btn-outline" style={{ width: '100%', justifyContent: 'center', fontSize: 12 }} onClick={() => setPwOpen(true)}>
+              <button
+                type="button"
+                className="pp-btn-outline"
+                style={{ width: '100%', justifyContent: 'center', fontSize: 12 }}
+                onClick={() => {
+                  setMobileDrawerOpen(false);
+                  setPwOpen(true);
+                }}
+              >
                 <Lock size={13} /> Change Password
               </button>
               <button type="button" className="pp-btn-red" style={{ width: '100%', justifyContent: 'center', fontSize: 12 }} onClick={() => void logout()}>
@@ -724,25 +807,27 @@ export default function App() {
           <div className="pp-topbar-left">
             <button
               type="button"
-              className="pp-icon-btn"
+              className="pp-icon-btn pp-desktop-only"
               title={sidebarExpanded ? 'Collapse Sidebar' : 'Expand Sidebar'}
               onClick={() => setSidebarExpanded((v) => !v)}
             >
               {sidebarExpanded ? <ChevronLeft size={18} /> : <ChevronRight size={18} />}
             </button>
+            <button
+              type="button"
+              className="pp-icon-btn pp-mobile-only"
+              title="Open Menu"
+              onClick={() => setMobileDrawerOpen(true)}
+            >
+              <Menu size={20} />
+            </button>
             <div className="pp-brand" style={{ cursor: 'pointer', fontSize: 18 }} onClick={() => setView('tables')}>
               KalasPOS
             </div>
-            <span className="k-badge k-badge-neutral" style={{ fontSize: 12 }}>
-              {activeNavLabel}
-            </span>
-            <span className="k-muted" style={{ fontSize: 12 }}>
-              {activeBranch?.name ?? ''}
-            </span>
             <button
               type="button"
               className="pp-btn-red"
-              style={{ padding: '6px 12px' }}
+              style={{ padding: '6px 12px', whiteSpace: 'nowrap', flexShrink: 0 }}
               onClick={() => {
                 resetOrderDraft('DINE_IN', '');
                 setView('tables');
@@ -750,7 +835,7 @@ export default function App() {
             >
               <Plus size={14} /> New Order
             </button>
-            <form className="pp-bill-search" style={{ width: 205 }} onSubmit={handleBillSearch}>
+            <form className="pp-bill-search" style={{ minWidth: 145, flex: '1 1 165px', maxWidth: 210, width: 'auto' }} onSubmit={handleBillSearch}>
               <Search size={14} color="#9ca3af" style={{ marginRight: 5 }} />
               <input
                 placeholder="Bill # / Order # / Table (Enter)"
@@ -766,11 +851,6 @@ export default function App() {
                 Hold Bills: {holdOrders.length}
               </button>
             )}
-            {readyKotsCount > 0 && (
-              <button type="button" className="k-badge k-badge-success" style={{ border: 'none', cursor: 'pointer' }} onClick={() => setView('kots')}>
-                Ready KOTs: {readyKotsCount}
-              </button>
-            )}
             <button
               type="button"
               className={`k-badge ${activeShift ? 'k-badge-success' : 'k-badge-warning'}`}
@@ -780,9 +860,6 @@ export default function App() {
             >
               {activeShift ? `Shift: ${formatMoneyMinor(activeShift.expectedCashMinor)}` : 'Shift Closed · Open'}
             </button>
-            <span className={`k-badge ${connected ? 'k-badge-success' : 'k-badge-neutral'}`}>
-              {connected ? 'Live Sync' : 'Offline'}
-            </span>
             <button type="button" className="pp-icon-btn" title="Refresh POS Data" onClick={() => void loadData()}>
               <RefreshCw size={16} />
             </button>
@@ -818,6 +895,15 @@ export default function App() {
             setView('billing');
           }}
           onSelectActiveOrder={(ord, tbl) => loadOrderIntoBilling(ord, tbl)}
+          onStartDineInNA={() => {
+            if (editingOrder) {
+              resetOrderDraft('DINE_IN', '');
+            } else {
+              setOrderType('DINE_IN');
+              setSelectedTableId('');
+            }
+            setView('billing');
+          }}
           onStartDelivery={() => {
             resetOrderDraft('DELIVERY', '');
             setView('billing');
@@ -866,6 +952,8 @@ export default function App() {
           onSelectOrderType={(ot) => setOrderType(ot)}
           onOpenTableView={() => setView('tables')}
           onPickItem={handlePickItem}
+          onPickVariant={handlePickVariant}
+          onOpenCustomize={(item) => setModalItem(item)}
           onUpdateQty={(lineId, delta) =>
             setCart((prev) =>
               prev

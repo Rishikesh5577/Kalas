@@ -280,6 +280,362 @@ export function MenuManagementSection({
     await onReload();
   };
 
+  if (modalOpen) {
+    return (
+      <>
+        <PageHeader
+          title={form.id ? `Edit Menu Item — ${form.name}` : 'Add New Menu Item'}
+          subtitle="Configure dish details, channel-specific pricing, variations, and optional addon/topping groups."
+          actions={
+            <button type="button" className="k-btn" onClick={() => setModalOpen(false)}>
+              ← Back to Menu List
+            </button>
+          }
+        />
+
+        <form onSubmit={(e) => void handleSaveItem(e)} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div className="k-grid k-grid-2" style={{ alignItems: 'start' }}>
+            {/* Left Column: Basic Details & Pricing */}
+            <div className="k-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <h3 className="k-card-title" style={{ marginBottom: 4 }}>1. Basic Details & Channel Pricing</h3>
+
+              <div className="k-grid k-grid-2">
+                <div className="k-field">
+                  <label className="k-label">Category</label>
+                  <select className="k-select" value={form.categoryId} onChange={(e) => setForm({ ...form, categoryId: e.target.value })}>
+                    {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </select>
+                </div>
+                <div className="k-field">
+                  <label className="k-label">Short Code (POS Fast Key)</label>
+                  <input className="k-input" placeholder="e.g. MFH, PT1" value={form.shortCode} onChange={(e) => setForm({ ...form, shortCode: e.target.value })} />
+                </div>
+              </div>
+
+              <div className="k-field">
+                <label className="k-label">Item Name</label>
+                <input className="k-input" required placeholder="e.g. Smoked Paneer Tikka" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+              </div>
+
+              <div className="k-field">
+                <label className="k-label">Description (Optional)</label>
+                <input className="k-input" placeholder="Short dish description for menu & customer portal" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+              </div>
+
+              <div className="k-grid k-grid-3">
+                <div className="k-field">
+                  <label className="k-label">Dine-In Price (₹)</label>
+                  <input className="k-input" type="number" step="0.01" min={0} required value={form.dineInRupees} onChange={(e) => setForm({ ...form, dineInRupees: e.target.value })} />
+                </div>
+                <div className="k-field">
+                  <label className="k-label">Pick Up Price (₹)</label>
+                  <input className="k-input" type="number" step="0.01" min={0} placeholder="Same" value={form.takeawayRupees} onChange={(e) => setForm({ ...form, takeawayRupees: e.target.value })} />
+                </div>
+                <div className="k-field">
+                  <label className="k-label">Delivery Price (₹)</label>
+                  <input className="k-input" type="number" step="0.01" min={0} placeholder="Same" value={form.deliveryRupees} onChange={(e) => setForm({ ...form, deliveryRupees: e.target.value })} />
+                </div>
+              </div>
+
+              <div className="k-grid k-grid-3">
+                <div className="k-field">
+                  <label className="k-label">Dietary Strip</label>
+                  <select className="k-select" value={form.dietaryType} onChange={(e) => setForm({ ...form, dietaryType: e.target.value as 'VEG' | 'NON_VEG' | 'EGG' })}>
+                    <option value="VEG">Veg (Green)</option>
+                    <option value="NON_VEG">Non-Veg (Red)</option>
+                    <option value="EGG">Egg (Yellow)</option>
+                  </select>
+                </div>
+                <div className="k-field">
+                  <label className="k-label">Kitchen Station</label>
+                  <select className="k-select" value={form.station} onChange={(e) => setForm({ ...form, station: e.target.value })}>
+                    <option value="MAIN_KITCHEN">MAIN_KITCHEN</option>
+                    <option value="TANDOOR">TANDOOR</option>
+                    <option value="BEVERAGES">BEVERAGES</option>
+                    <option value="DESSERTS">DESSERTS</option>
+                  </select>
+                </div>
+                <div className="k-field">
+                  <label className="k-label">GST Tax (%)</label>
+                  <input className="k-input" type="number" step="0.5" min={0} value={form.taxPercent} onChange={(e) => setForm({ ...form, taxPercent: e.target.value })} />
+                </div>
+              </div>
+
+              <div className="k-row" style={{ paddingTop: 4 }}>
+                <label className="k-row" style={{ fontSize: 13, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={form.favorite} onChange={(e) => setForm({ ...form, favorite: e.target.checked })} />
+                  Favorite Item (Show in Favorite Items tab)
+                </label>
+                <label className="k-row" style={{ fontSize: 13, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={form.available} onChange={(e) => setForm({ ...form, available: e.target.checked })} />
+                  Available for ordering
+                </label>
+              </div>
+            </div>
+
+            {/* Right Column: Variations & Addon Groups */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <div className="k-card">
+                <div className="k-between" style={{ marginBottom: 10 }}>
+                  <div>
+                    <h3 className="k-card-title" style={{ margin: 0 }}>2. Variations / Sizes (Optional)</h3>
+                    <div className="k-muted" style={{ fontSize: 12 }}>e.g. Half / Full, Regular / Platter, Small / Medium / Large</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="k-btn k-btn-sm"
+                    onClick={() =>
+                      setForm({
+                        ...form,
+                        variants: [
+                          ...form.variants,
+                          { id: `var-${Date.now().toString().slice(-5)}-${form.variants.length}`, name: '', totalPriceRupees: form.dineInRupees },
+                        ],
+                      })
+                    }
+                  >
+                    + Add Variation
+                  </button>
+                </div>
+                {form.variants.length === 0 ? (
+                  <div className="k-muted" style={{ fontSize: 12.5, padding: '8px 0' }}>No variations added. Dish will use its base Dine-In / Pick Up / Delivery price.</div>
+                ) : (
+                  form.variants.map((v, vi) => (
+                    <div key={v.id} className="k-row" style={{ marginBottom: 8, alignItems: 'flex-end' }}>
+                      <div className="k-field" style={{ flex: 2, marginBottom: 0 }}>
+                        {vi === 0 && <label className="k-label" style={{ fontSize: 11.5 }}>Size / Variation Name</label>}
+                        <input
+                          className="k-input"
+                          placeholder="e.g. Half, Full, Small"
+                          value={v.name}
+                          onChange={(e) => {
+                            const next = [...form.variants];
+                            next[vi] = { ...v, name: e.target.value };
+                            setForm({ ...form, variants: next });
+                          }}
+                        />
+                      </div>
+                      <div className="k-field" style={{ width: 120, marginBottom: 0 }}>
+                        {vi === 0 && <label className="k-label" style={{ fontSize: 11.5 }}>Price (₹)</label>}
+                        <input
+                          className="k-input"
+                          type="number"
+                          step="0.01"
+                          placeholder="₹"
+                          value={v.totalPriceRupees}
+                          onChange={(e) => {
+                            const next = [...form.variants];
+                            next[vi] = { ...v, totalPriceRupees: e.target.value };
+                            setForm({ ...form, variants: next });
+                          }}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        className="k-btn k-btn-sm k-btn-danger"
+                        onClick={() => setForm({ ...form, variants: form.variants.filter((_, idx) => idx !== vi) })}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="k-card">
+                <div className="k-between" style={{ marginBottom: 10 }}>
+                  <div>
+                    <h3 className="k-card-title" style={{ margin: 0 }}>3. Addon Groups & Toppings (Optional)</h3>
+                    <div className="k-muted" style={{ fontSize: 12 }}>Extra toppings or sides (e.g. Extra Cheese, Mint Chutney)</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="k-btn k-btn-sm"
+                    onClick={() =>
+                      setForm({
+                        ...form,
+                        addonGroups: [
+                          ...form.addonGroups,
+                          { id: `grp-${Date.now().toString().slice(-5)}-${form.addonGroups.length}`, name: 'Addons', minSelect: 0, maxSelect: 4, options: [] },
+                        ],
+                      })
+                    }
+                  >
+                    + Add Addon Group
+                  </button>
+                </div>
+
+                {form.addonGroups.length === 0 ? (
+                  <div className="k-muted" style={{ fontSize: 12.5, padding: '8px 0' }}>No addon groups added.</div>
+                ) : (
+                  form.addonGroups.map((grp, gi) => (
+                    <div key={grp.id} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12, marginBottom: 10, background: '#f9fafb' }}>
+                      <div className="k-row" style={{ marginBottom: 10, alignItems: 'flex-end' }}>
+                        <div className="k-field" style={{ flex: 2, marginBottom: 0 }}>
+                          <label className="k-label" style={{ fontSize: 11.5 }}>Group Name</label>
+                          <input
+                            className="k-input"
+                            placeholder="e.g. Pizza Toppings"
+                            value={grp.name}
+                            onChange={(e) => {
+                              const next = [...form.addonGroups];
+                              next[gi] = { ...grp, name: e.target.value };
+                              setForm({ ...form, addonGroups: next });
+                            }}
+                          />
+                        </div>
+                        <div className="k-field" style={{ width: 92, marginBottom: 0 }}>
+                          <label className="k-label" style={{ fontSize: 11.5 }}>Min Select</label>
+                          <input
+                            className="k-input"
+                            type="number"
+                            min={0}
+                            title="Minimum addons customer must pick (0 = optional)"
+                            value={grp.minSelect}
+                            onChange={(e) => {
+                              const next = [...form.addonGroups];
+                              next[gi] = { ...grp, minSelect: Number(e.target.value) };
+                              setForm({ ...form, addonGroups: next });
+                            }}
+                          />
+                        </div>
+                        <div className="k-field" style={{ width: 92, marginBottom: 0 }}>
+                          <label className="k-label" style={{ fontSize: 11.5 }}>Max Select</label>
+                          <input
+                            className="k-input"
+                            type="number"
+                            min={1}
+                            title="Maximum addons customer can pick"
+                            value={grp.maxSelect}
+                            onChange={(e) => {
+                              const next = [...form.addonGroups];
+                              next[gi] = { ...grp, maxSelect: Number(e.target.value) };
+                              setForm({ ...form, addonGroups: next });
+                            }}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          className="k-btn k-btn-sm"
+                          onClick={() => {
+                            const next = [...form.addonGroups];
+                            next[gi] = {
+                              ...grp,
+                              options: [
+                                ...grp.options,
+                                { id: `opt-${Date.now().toString().slice(-5)}-${grp.options.length}`, name: '', priceRupees: '30', variantPricesRupees: {}, available: true },
+                              ],
+                            };
+                            setForm({ ...form, addonGroups: next });
+                          }}
+                        >
+                          + Addon
+                        </button>
+                        <button
+                          type="button"
+                          className="k-btn k-btn-sm k-btn-danger"
+                          onClick={() => setForm({ ...form, addonGroups: form.addonGroups.filter((_, idx) => idx !== gi) })}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+
+                      {grp.options.map((opt, oi) => (
+                        <div key={opt.id} style={{ paddingTop: 8, borderTop: '1px dashed var(--border)', marginTop: 8 }}>
+                          <div className="k-row" style={{ alignItems: 'flex-end' }}>
+                            <div className="k-field" style={{ flex: 2, marginBottom: 0 }}>
+                              {oi === 0 && <label className="k-label" style={{ fontSize: 11 }}>Topping / Addon Name</label>}
+                              <input
+                                className="k-input"
+                                placeholder="e.g. Extra Cheese"
+                                value={opt.name}
+                                onChange={(e) => {
+                                  const next = [...form.addonGroups];
+                                  const opts = [...grp.options];
+                                  opts[oi] = { ...opt, name: e.target.value };
+                                  next[gi] = { ...grp, options: opts };
+                                  setForm({ ...form, addonGroups: next });
+                                }}
+                              />
+                            </div>
+                            <div className="k-field" style={{ width: 110, marginBottom: 0 }}>
+                              {oi === 0 && <label className="k-label" style={{ fontSize: 11 }}>Extra Price (₹)</label>}
+                              <input
+                                className="k-input"
+                                type="number"
+                                step="0.01"
+                                placeholder="₹"
+                                value={opt.priceRupees}
+                                onChange={(e) => {
+                                  const next = [...form.addonGroups];
+                                  const opts = [...grp.options];
+                                  opts[oi] = { ...opt, priceRupees: e.target.value };
+                                  next[gi] = { ...grp, options: opts };
+                                  setForm({ ...form, addonGroups: next });
+                                }}
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              className="k-btn k-btn-sm k-btn-danger"
+                              onClick={() => {
+                                const next = [...form.addonGroups];
+                                next[gi] = { ...grp, options: grp.options.filter((_, idx) => idx !== oi) };
+                                setForm({ ...form, addonGroups: next });
+                              }}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                          {form.variants.length > 0 && (
+                            <div className="k-row" style={{ marginTop: 6, paddingLeft: 6 }}>
+                              {form.variants.filter((v) => v.name.trim()).map((v) => (
+                                <label key={v.id} style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 4 }}>
+                                  <span>{v.name} ₹</span>
+                                  <input
+                                    className="k-input"
+                                    style={{ width: 64, padding: '2px 6px', fontSize: 11.5 }}
+                                    type="number"
+                                    step="0.01"
+                                    placeholder={opt.priceRupees}
+                                    value={opt.variantPricesRupees[v.id] ?? ''}
+                                    onChange={(e) => {
+                                      const next = [...form.addonGroups];
+                                      const opts = [...grp.options];
+                                      opts[oi] = {
+                                        ...opt,
+                                        variantPricesRupees: { ...opt.variantPricesRupees, [v.id]: e.target.value },
+                                      };
+                                      next[gi] = { ...grp, options: opts };
+                                      setForm({ ...form, addonGroups: next });
+                                    }}
+                                  />
+                                </label>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="k-row" style={{ justifyContent: 'flex-end', gap: 10 }}>
+            <button type="button" className="k-btn" onClick={() => setModalOpen(false)}>
+              Cancel
+            </button>
+            <button type="submit" className="k-btn k-btn-primary">
+              {form.id ? 'Save Item & Pricing Changes' : 'Create Menu Item'}
+            </button>
+          </div>
+        </form>
+      </>
+    );
+  }
+
   return (
     <>
       <PageHeader
@@ -447,310 +803,6 @@ export function MenuManagementSection({
           </tbody>
         </table>
       </div>
-
-      <Modal
-        open={modalOpen}
-        title={form.id ? `Edit Item: ${form.name}` : 'Add New Menu Item'}
-        onClose={() => setModalOpen(false)}
-      >
-        <form onSubmit={(e) => void handleSaveItem(e)} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div className="k-grid k-grid-2">
-            <div className="k-field">
-              <label className="k-label">Category</label>
-              <select className="k-select" value={form.categoryId} onChange={(e) => setForm({ ...form, categoryId: e.target.value })}>
-                {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-              </select>
-            </div>
-            <div className="k-field">
-              <label className="k-label">Short Code (POS Fast Key)</label>
-              <input className="k-input" placeholder="e.g. MFH, PT1" value={form.shortCode} onChange={(e) => setForm({ ...form, shortCode: e.target.value })} />
-            </div>
-          </div>
-
-          <div className="k-field">
-            <label className="k-label">Item Name</label>
-            <input className="k-input" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-          </div>
-
-          <div className="k-field">
-            <label className="k-label">Description</label>
-            <input className="k-input" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
-          </div>
-
-          <div className="k-grid k-grid-3" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
-            <div className="k-field">
-              <label className="k-label">Dine-In Price (₹)</label>
-              <input className="k-input" type="number" step="0.01" min={0} required value={form.dineInRupees} onChange={(e) => setForm({ ...form, dineInRupees: e.target.value })} />
-            </div>
-            <div className="k-field">
-              <label className="k-label">Pick Up Price (₹)</label>
-              <input className="k-input" type="number" step="0.01" min={0} placeholder="Same" value={form.takeawayRupees} onChange={(e) => setForm({ ...form, takeawayRupees: e.target.value })} />
-            </div>
-            <div className="k-field">
-              <label className="k-label">Delivery Price (₹)</label>
-              <input className="k-input" type="number" step="0.01" min={0} placeholder="Same" value={form.deliveryRupees} onChange={(e) => setForm({ ...form, deliveryRupees: e.target.value })} />
-            </div>
-          </div>
-
-          <div className="k-grid k-grid-3" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
-            <div className="k-field">
-              <label className="k-label">Dietary Strip</label>
-              <select className="k-select" value={form.dietaryType} onChange={(e) => setForm({ ...form, dietaryType: e.target.value as 'VEG' | 'NON_VEG' | 'EGG' })}>
-                <option value="VEG">Veg (Green)</option>
-                <option value="NON_VEG">Non-Veg (Red)</option>
-                <option value="EGG">Egg (Yellow)</option>
-              </select>
-            </div>
-            <div className="k-field">
-              <label className="k-label">Kitchen Station</label>
-              <select className="k-select" value={form.station} onChange={(e) => setForm({ ...form, station: e.target.value })}>
-                <option value="MAIN_KITCHEN">MAIN_KITCHEN</option>
-                <option value="TANDOOR">TANDOOR</option>
-                <option value="BEVERAGES">BEVERAGES</option>
-                <option value="DESSERTS">DESSERTS</option>
-              </select>
-            </div>
-            <div className="k-field">
-              <label className="k-label">GST Tax (%)</label>
-              <input className="k-input" type="number" step="0.5" min={0} value={form.taxPercent} onChange={(e) => setForm({ ...form, taxPercent: e.target.value })} />
-            </div>
-          </div>
-
-          <div className="k-row">
-            <label className="k-row" style={{ fontSize: 13, cursor: 'pointer' }}>
-              <input type="checkbox" checked={form.favorite} onChange={(e) => setForm({ ...form, favorite: e.target.checked })} />
-              Favorite Item (Show in Favorite Items tab)
-            </label>
-            <label className="k-row" style={{ fontSize: 13, cursor: 'pointer' }}>
-              <input type="checkbox" checked={form.available} onChange={(e) => setForm({ ...form, available: e.target.checked })} />
-              Available for ordering
-            </label>
-          </div>
-
-          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 10 }}>
-            <div className="k-between" style={{ marginBottom: 8 }}>
-              <strong style={{ fontSize: 13 }}>Variations / Sizes (Optional)</strong>
-              <button
-                type="button"
-                className="k-btn k-btn-sm"
-                onClick={() =>
-                  setForm({
-                    ...form,
-                    variants: [
-                      ...form.variants,
-                      { id: `var-${Date.now().toString().slice(-5)}-${form.variants.length}`, name: '', totalPriceRupees: form.dineInRupees },
-                    ],
-                  })
-                }
-              >
-                + Add Variation
-              </button>
-            </div>
-            {form.variants.map((v, vi) => (
-              <div key={v.id} className="k-row" style={{ marginBottom: 6 }}>
-                <input
-                  className="k-input"
-                  style={{ flex: 2 }}
-                  placeholder="Size Name (e.g. Small, Medium, Large)"
-                  value={v.name}
-                  onChange={(e) => {
-                    const next = [...form.variants];
-                    next[vi] = { ...v, name: e.target.value };
-                    setForm({ ...form, variants: next });
-                  }}
-                />
-                <input
-                  className="k-input"
-                  style={{ flex: 1 }}
-                  type="number"
-                  step="0.01"
-                  placeholder="Total ₹"
-                  value={v.totalPriceRupees}
-                  onChange={(e) => {
-                    const next = [...form.variants];
-                    next[vi] = { ...v, totalPriceRupees: e.target.value };
-                    setForm({ ...form, variants: next });
-                  }}
-                />
-                <button
-                  type="button"
-                  className="k-btn k-btn-sm k-btn-danger"
-                  onClick={() => setForm({ ...form, variants: form.variants.filter((_, idx) => idx !== vi) })}
-                >
-                  <Trash2 size={13} />
-                </button>
-              </div>
-            ))}
-          </div>
-
-          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 10 }}>
-            <div className="k-between" style={{ marginBottom: 8 }}>
-              <strong style={{ fontSize: 13 }}>Addon Groups & Toppings (Optional)</strong>
-              <button
-                type="button"
-                className="k-btn k-btn-sm"
-                onClick={() =>
-                  setForm({
-                    ...form,
-                    addonGroups: [
-                      ...form.addonGroups,
-                      { id: `grp-${Date.now().toString().slice(-5)}-${form.addonGroups.length}`, name: 'Addons', minSelect: 0, maxSelect: 4, options: [] },
-                    ],
-                  })
-                }
-              >
-                + Add Addon Group
-              </button>
-            </div>
-            {form.addonGroups.map((grp, gi) => (
-              <div key={grp.id} style={{ border: '1px solid var(--border)', borderRadius: 6, padding: 10, marginBottom: 8, background: '#f9fafb' }}>
-                <div className="k-row" style={{ marginBottom: 8 }}>
-                  <input
-                    className="k-input"
-                    style={{ flex: 2 }}
-                    placeholder="Group Name (e.g. Pizza Addons)"
-                    value={grp.name}
-                    onChange={(e) => {
-                      const next = [...form.addonGroups];
-                      next[gi] = { ...grp, name: e.target.value };
-                      setForm({ ...form, addonGroups: next });
-                    }}
-                  />
-                  <input
-                    className="k-input"
-                    style={{ width: 72 }}
-                    type="number"
-                    min={0}
-                    title="Min Select"
-                    placeholder="Min"
-                    value={grp.minSelect}
-                    onChange={(e) => {
-                      const next = [...form.addonGroups];
-                      next[gi] = { ...grp, minSelect: Number(e.target.value) };
-                      setForm({ ...form, addonGroups: next });
-                    }}
-                  />
-                  <input
-                    className="k-input"
-                    style={{ width: 72 }}
-                    type="number"
-                    min={1}
-                    title="Max Select"
-                    placeholder="Max"
-                    value={grp.maxSelect}
-                    onChange={(e) => {
-                      const next = [...form.addonGroups];
-                      next[gi] = { ...grp, maxSelect: Number(e.target.value) };
-                      setForm({ ...form, addonGroups: next });
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="k-btn k-btn-sm"
-                    onClick={() => {
-                      const next = [...form.addonGroups];
-                      next[gi] = {
-                        ...grp,
-                        options: [
-                          ...grp.options,
-                          { id: `opt-${Date.now().toString().slice(-5)}-${grp.options.length}`, name: '', priceRupees: '30', variantPricesRupees: {}, available: true },
-                        ],
-                      };
-                      setForm({ ...form, addonGroups: next });
-                    }}
-                  >
-                    + Addon
-                  </button>
-                  <button
-                    type="button"
-                    className="k-btn k-btn-sm k-btn-danger"
-                    onClick={() => setForm({ ...form, addonGroups: form.addonGroups.filter((_, idx) => idx !== gi) })}
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-
-                {grp.options.map((opt, oi) => (
-                  <div key={opt.id} style={{ paddingTop: 6, borderTop: '1px dashed var(--border)', marginTop: 6 }}>
-                    <div className="k-row">
-                      <input
-                        className="k-input"
-                        style={{ flex: 2 }}
-                        placeholder="Addon name (e.g. Cheese Burst)"
-                        value={opt.name}
-                        onChange={(e) => {
-                          const next = [...form.addonGroups];
-                          const opts = [...grp.options];
-                          opts[oi] = { ...opt, name: e.target.value };
-                          next[gi] = { ...grp, options: opts };
-                          setForm({ ...form, addonGroups: next });
-                        }}
-                      />
-                      <input
-                        className="k-input"
-                        style={{ width: 96 }}
-                        type="number"
-                        step="0.01"
-                        placeholder="Default ₹"
-                        value={opt.priceRupees}
-                        onChange={(e) => {
-                          const next = [...form.addonGroups];
-                          const opts = [...grp.options];
-                          opts[oi] = { ...opt, priceRupees: e.target.value };
-                          next[gi] = { ...grp, options: opts };
-                          setForm({ ...form, addonGroups: next });
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="k-btn k-btn-sm k-btn-danger"
-                        onClick={() => {
-                          const next = [...form.addonGroups];
-                          next[gi] = { ...grp, options: grp.options.filter((_, idx) => idx !== oi) };
-                          setForm({ ...form, addonGroups: next });
-                        }}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </div>
-                    {form.variants.length > 0 && (
-                      <div className="k-row" style={{ marginTop: 6, paddingLeft: 6 }}>
-                        {form.variants.filter((v) => v.name.trim()).map((v) => (
-                          <label key={v.id} style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 4 }}>
-                            <span>{v.name} ₹</span>
-                            <input
-                              className="k-input"
-                              style={{ width: 64, padding: '2px 6px', fontSize: 11.5 }}
-                              type="number"
-                              step="0.01"
-                              placeholder={opt.priceRupees}
-                              value={opt.variantPricesRupees[v.id] ?? ''}
-                              onChange={(e) => {
-                                const next = [...form.addonGroups];
-                                const opts = [...grp.options];
-                                opts[oi] = {
-                                  ...opt,
-                                  variantPricesRupees: { ...opt.variantPricesRupees, [v.id]: e.target.value },
-                                };
-                                next[gi] = { ...grp, options: opts };
-                                setForm({ ...form, addonGroups: next });
-                              }}
-                            />
-                          </label>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            ))}
-          </div>
-
-          <button type="submit" className="k-btn k-btn-primary" style={{ marginTop: 8 }}>
-            {form.id ? 'Save Item & Pricing Changes' : 'Create Menu Item'}
-          </button>
-        </form>
-      </Modal>
 
       <Modal open={catModalOpen} title="Add Menu Category" onClose={() => setCatModalOpen(false)}>
         <form onSubmit={(e) => void handleSaveCategory(e)}>

@@ -69,11 +69,15 @@ button, input, select, textarea { font-family: inherit; }
 
 .k-main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .k-topbar {
-  height: 60px; background: var(--surface); border-bottom: 1px solid var(--border);
-  display: flex; align-items: center; justify-content: space-between; padding: 0 24px; gap: 16px;
+  min-height: 60px;
+  height: auto;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  padding: 8px 20px;
+  gap: 10px 16px;
   position: sticky; top: 0; z-index: 20;
 }
-.k-topbar-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.k-topbar-left { display: flex; align-items: center; gap: 12px; min-width: 0; flex-wrap: wrap; }
 .k-topbar-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .k-content { padding: 24px; flex: 1; max-width: 1480px; width: 100%; margin: 0 auto; }
 
@@ -85,9 +89,9 @@ button, input, select, textarea { font-family: inherit; }
 .k-page-sub { font-size: 13px; color: var(--text-muted); margin: 4px 0 0; }
 
 .k-grid { display: grid; gap: 16px; }
-.k-grid-4 { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
-.k-grid-3 { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
-.k-grid-2 { grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); }
+.k-grid-4 { grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); }
+.k-grid-3 { grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); }
+.k-grid-2 { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); }
 
 .k-card {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
@@ -99,6 +103,7 @@ button, input, select, textarea { font-family: inherit; }
 .k-stat-hint { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
 
 .k-btn {
+  white-space: nowrap; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
   padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface);
   color: var(--text); font-size: 13px; font-weight: 600; cursor: pointer; transition: all 0.15s;
@@ -193,3 +198,17 @@ button, input, select, textarea { font-family: inherit; }
   .k-content { padding: 14px; }
 }
 
+
+@media (max-width: 640px) {
+  .k-grid-4, .k-grid-3, .k-grid-2 { grid-template-columns: 1fr; }
+  .k-topbar { padding: 8px 12px; }
+  .k-page-header { flex-direction: column; align-items: stretch; gap: 10px; }
+  .k-topbar-left, .k-topbar-right { width: 100%; justify-content: space-between; gap: 8px; }
+  .k-topbar-left .k-select { min-width: 0 !important; flex: 1 1 160px; max-width: 100%; }
+  .k-page-title { font-size: 19px; }
+  .k-card { padding: 14px; }
+  .k-modal { padding: 16px; max-width: 100%; }
+  .k-banner { flex-wrap: wrap; }
+  .k-toast-stack { left: 12px; right: 12px; bottom: 12px; }
+  .k-toast { max-width: 100%; }
+}

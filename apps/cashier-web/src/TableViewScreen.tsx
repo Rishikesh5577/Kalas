@@ -12,6 +12,7 @@ export function TableViewScreen({
   onRefresh,
   onSelectBlankTable,
   onSelectActiveOrder,
+  onStartDineInNA,
   onStartDelivery,
   onStartPickUp,
   onAddTable,
@@ -26,6 +27,7 @@ export function TableViewScreen({
   onRefresh: () => Promise<void>;
   onSelectBlankTable: (table: DiningTableDto) => void;
   onSelectActiveOrder: (order: OrderDto, table: DiningTableDto) => void;
+  onStartDineInNA?: () => void;
   onStartDelivery: () => void;
   onStartPickUp: () => void;
   onAddTable: (payload: { sectionId: string; tableNumber: string; capacity: number }) => Promise<void>;
@@ -146,6 +148,9 @@ export function TableViewScreen({
           <button type="button" className="pp-icon-btn" title="Refresh Tables" onClick={() => void onRefresh()}>
             <RefreshCw size={16} />
           </button>
+          {onStartDineInNA && (
+            <button type="button" className="pp-btn-red" onClick={onStartDineInNA}>Dine In (NA)</button>
+          )}
           <button type="button" className="pp-btn-red" onClick={onStartDelivery}>Delivery</button>
           <button type="button" className="pp-btn-red" onClick={onStartPickUp}>Pick Up</button>
           {canAddTable && (

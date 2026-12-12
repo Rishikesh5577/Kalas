@@ -117,6 +117,8 @@ public class OrderService {
         if (table != null) {
             order.setTableId(table.getId());
             order.setTableNumber(table.getTableNumber());
+        } else if ("DINE_IN".equals(orderType)) {
+            order.setTableNumber("NA");
         }
         order.setCustomerName(req.customerName());
         order.setCustomerPhone(req.customerPhone());
@@ -172,6 +174,9 @@ public class OrderService {
         Branch branch = branchRepo.findByIdAndTenantId(order.getBranchId(), actor.tenantId()).orElse(null);
         String orderType = req.orderType() != null ? req.orderType() : order.getOrderType();
         order.setOrderType(orderType);
+        if (order.getTableId() == null) {
+            order.setTableNumber("DINE_IN".equals(orderType) ? "NA" : null);
+        }
 
         if (req.customerName() != null) order.setCustomerName(req.customerName());
         if (req.customerPhone() != null) order.setCustomerPhone(req.customerPhone());

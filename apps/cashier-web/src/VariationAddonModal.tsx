@@ -5,6 +5,7 @@ import { Modal } from './core/ui';
 
 export interface SelectedLineResult {
   menuItem: MenuItemDto;
+  addonOnly?: boolean;
   variantId?: string;
   variantName?: string;
   modifierIds: string[];
@@ -15,50 +16,24 @@ export interface SelectedLineResult {
 
 export function VariationAddonModal({
   item,
-  orderType,
   onClose,
   onSave,
 }: {
   item: MenuItemDto | null;
-  orderType: string;
+  orderType?: string;
   onClose: () => void;
-  onSave: (result: SelectedLineResult) => void;
+  onSave: (results: SelectedLineResult[]) => void;
 }) {
-  const [selectedVariantId, setSelectedVariantId] = useState<string>('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [notes, setNotes] = useState('');
   const [alertMessage, setAlertMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (!item) return;
-    setSelectedVariantId(item.variants?.[0]?.id ?? '');
     setSelectedIds([]);
-    setNotes('');
     setAlertMessage(null);
   }, [item]);
 
-  const baseForChannel = useMemo(() => {
-    if (!item) return 0;
-    if (orderType === 'DELIVERY') return item.deliveryPriceMinor ?? item.basePriceMinor;
-    if (orderType === 'TAKEAWAY' || orderType === 'ONLINE_PICKUP') {
-      return item.takeawayPriceMinor ?? item.basePriceMinor;
-    }
-    return item.basePriceMinor;
-  }, [item, orderType]);
-
-  const variantPriceMinor = useMemo(() => {
-    if (!item) return 0;
-    if (!selectedVariantId) return baseForChannel;
-    const v = item.variants?.find((x) => x.id === selectedVariantId);
-    return Math.max(0, baseForChannel + (v?.priceDeltaMinor ?? 0));
-  }, [baseForChannel, item, selectedVariantId]);
-
-  const optionPriceMinor = (opt: MenuAddonGroupDto['options'][number]): number => {
-    if (selectedVariantId && opt.variantPricesMinor && selectedVariantId in opt.variantPricesMinor) {
-      return opt.variantPricesMinor[selectedVariantId];
-    }
-    return opt.priceMinor;
-  };
+  const optionPriceMinor = (opt: MenuAddonGroupDto['options'][number]): number => opt.priceMinor;
 
   const addonGroups = item?.addonGroups ?? [];
   const legacyModifiers = item?.modifiers ?? [];
@@ -78,7 +53,7 @@ export function VariationAddonModal({
       }
     }
     return total;
-  }, [addonGroups, legacyModifiers, selectedIds, selectedVariantId]);
+  }, [addonGroups, legacyModifiers, selectedIds]);
 
   if (!item) return null;
 
@@ -97,77 +72,55 @@ export function VariationAddonModal({
   };
 
   const handleSave = () => {
-    for (const grp of addonGroups) {
-      const groupOptionIds = new Set(grp.options.map((o) => o.id));
-      const count = selectedIds.filter((id) => groupOptionIds.has(id)).length;
-      if (grp.minSelect > 0 && count < grp.minSelect) {
-        setAlertMessage(`Please select at least ${grp.minSelect} option(s) in ${grp.name}.`);
-        return;
-      }
+    if (selectedIds.length === 0) {
+      setAlertMessage('Please select at least 1 addon or modifier.');
+      return;
     }
-    const variant = item.variants?.find((v) => v.id === selectedVariantId);
-    const addonNames: string[] = [];
+    const results: SelectedLineResult[] = [];
+    const seen = new Set<string>();
     for (const grp of addonGroups) {
       for (const opt of grp.options) {
-        if (selectedIds.includes(opt.id)) addonNames.push(opt.name);
+        if (selectedIds.includes(opt.id) && !seen.has(opt.id)) {
+          seen.add(opt.id);
+          results.push({
+            menuItem: item,
+            addonOnly: true,
+            modifierIds: [opt.id],
+            addonNames: [opt.name],
+            unitPriceMinor: optionPriceMinor(opt),
+            notes: '',
+          });
+        }
       }
     }
     for (const mod of legacyModifiers) {
-      if (selectedIds.includes(mod.id)) addonNames.push(mod.name);
+      if (selectedIds.includes(mod.id) && !seen.has(mod.id)) {
+        seen.add(mod.id);
+        results.push({
+          menuItem: item,
+          addonOnly: true,
+          modifierIds: [mod.id],
+          addonNames: [mod.name],
+          unitPriceMinor: mod.priceMinor,
+          notes: '',
+        });
+      }
     }
-    onSave({
-      menuItem: item,
-      variantId: variant?.id,
-      variantName: variant?.name,
-      modifierIds: selectedIds,
-      addonNames,
-      unitPriceMinor: variantPriceMinor + addonsTotalMinor,
-      notes: notes.trim(),
-    });
+    onSave(results);
   };
 
   return (
-    <Modal open={Boolean(item)} title={item.name} onClose={onClose}>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {item.variants && item.variants.length > 0 && (
-          <div>
-            <div style={{ fontSize: 12.5, fontWeight: 700, color: '#374151', marginBottom: 8 }}>Variation</div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              {item.variants.map((v) => {
-                const isSelected = selectedVariantId === v.id;
-                const vPrice = Math.max(0, baseForChannel + v.priceDeltaMinor);
-                return (
-                  <button
-                    key={v.id}
-                    type="button"
-                    onClick={() => setSelectedVariantId(v.id)}
-                    style={{
-                      minWidth: 100,
-                      padding: '8px 14px',
-                      borderRadius: 5,
-                      border: '1px solid',
-                      borderColor: isSelected ? '#d92b2b' : '#2f343a',
-                      background: isSelected ? '#d92b2b' : '#35393f',
-                      color: '#ffffff',
-                      cursor: 'pointer',
-                      textAlign: 'center',
-                    }}
-                  >
-                    <div style={{ fontWeight: 700, fontSize: 12.5 }}>{v.name}</div>
-                    <div style={{ fontSize: 11.5, opacity: 0.92 }}>{formatMoneyMinor(vPrice)}</div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
+    <Modal open={Boolean(item)} title={`${item.name} — Addons`} onClose={onClose}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         {addonGroups.map((grp) => (
           <div key={grp.id}>
-            <div style={{ fontSize: 12.5, fontWeight: 700, color: '#374151', marginBottom: 8 }}>
-              {grp.name} {grp.maxSelect > 0 ? `(Max ${grp.maxSelect})` : ''}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 700, color: '#111827' }}>{grp.name}</span>
+              {grp.maxSelect > 0 && (
+                <span style={{ fontSize: 11, color: '#6b7280', fontWeight: 600 }}>Max {grp.maxSelect}</span>
+              )}
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(124px, 1fr))', gap: 8 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(165px, 1fr))', gap: 8 }}>
               {grp.options.map((opt) => {
                 const checked = selectedIds.includes(opt.id);
                 const price = optionPriceMinor(opt);
@@ -178,39 +131,26 @@ export function VariationAddonModal({
                     disabled={!opt.available}
                     onClick={() => toggleGroupOption(grp, opt.id)}
                     style={{
-                      position: 'relative',
-                      padding: '10px 8px',
-                      borderRadius: 5,
-                      border: checked ? '1.5px solid #0284c7' : '1px solid #d1d5db',
-                      background: checked ? '#e0f2fe' : '#f9fafb',
-                      color: '#1f2937',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      padding: '10px 12px',
+                      borderRadius: 7,
+                      border: checked ? '1.5px solid #d92b2b' : '1px solid #e5e7eb',
+                      background: checked ? '#fff5f5' : '#ffffff',
+                      color: '#111827',
                       cursor: opt.available ? 'pointer' : 'not-allowed',
-                      textAlign: 'center',
+                      textAlign: 'left',
+                      boxShadow: '0 1px 2px rgba(15,23,42,0.04)',
                     }}
                   >
-                    {checked && (
-                      <span
-                        style={{
-                          position: 'absolute',
-                          top: -6,
-                          right: -6,
-                          width: 18,
-                          height: 18,
-                          borderRadius: 999,
-                          background: '#0284c7',
-                          color: '#fff',
-                          fontSize: 11,
-                          fontWeight: 700,
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                        }}
-                      >
-                        1
-                      </span>
-                    )}
-                    <div style={{ fontWeight: 600, fontSize: 12.5 }}>{opt.name}</div>
-                    <div style={{ fontSize: 11.5, color: '#4b5563', marginTop: 2 }}>{formatMoneyMinor(price)}</div>
+                    <span style={{ fontWeight: 600, fontSize: 12.5, color: checked ? '#b91c1c' : '#1f2937' }}>
+                      {checked ? '✓' : '+'} {opt.name}
+                    </span>
+                    <span style={{ fontSize: 11.5, fontWeight: 700, color: checked ? '#b91c1c' : '#4b5563', flexShrink: 0 }}>
+                      {price > 0 ? formatMoneyMinor(price) : 'Free'}
+                    </span>
                   </button>
                 );
               })}
@@ -220,8 +160,8 @@ export function VariationAddonModal({
 
         {legacyModifiers.length > 0 && (
           <div>
-            <div style={{ fontSize: 12.5, fontWeight: 700, color: '#374151', marginBottom: 8 }}>Addons & Modifiers</div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))', gap: 8 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: '#111827', marginBottom: 8 }}>Addons & Modifiers</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(165px, 1fr))', gap: 8 }}>
               {legacyModifiers.map((mod) => {
                 const checked = selectedIds.includes(mod.id);
                 return (
@@ -234,15 +174,26 @@ export function VariationAddonModal({
                       )
                     }
                     style={{
-                      padding: '10px 8px',
-                      borderRadius: 5,
-                      border: checked ? '1.5px solid #0284c7' : '1px solid #d1d5db',
-                      background: checked ? '#e0f2fe' : '#f9fafb',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      padding: '10px 12px',
+                      borderRadius: 7,
+                      border: checked ? '1.5px solid #d92b2b' : '1px solid #e5e7eb',
+                      background: checked ? '#fff5f5' : '#ffffff',
+                      color: '#111827',
                       cursor: 'pointer',
+                      textAlign: 'left',
+                      boxShadow: '0 1px 2px rgba(15,23,42,0.04)',
                     }}
                   >
-                    <div style={{ fontWeight: 600, fontSize: 12.5 }}>{mod.name}</div>
-                    <div style={{ fontSize: 11.5, color: '#4b5563' }}>{formatMoneyMinor(mod.priceMinor)}</div>
+                    <span style={{ fontWeight: 600, fontSize: 12.5, color: checked ? '#b91c1c' : '#1f2937' }}>
+                      {checked ? '✓' : '+'} {mod.name}
+                    </span>
+                    <span style={{ fontSize: 11.5, fontWeight: 700, color: checked ? '#b91c1c' : '#4b5563', flexShrink: 0 }}>
+                      {mod.priceMinor > 0 ? formatMoneyMinor(mod.priceMinor) : 'Free'}
+                    </span>
                   </button>
                 );
               })}
@@ -250,34 +201,27 @@ export function VariationAddonModal({
           </div>
         )}
 
-        <div className="k-field" style={{ marginBottom: 0 }}>
-          <label className="k-label">Special Kitchen Note (Optional)</label>
-          <input
-            className="k-input"
-            placeholder="Less spicy, Jain, extra crisp..."
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-          />
-        </div>
-
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'flex-end',
             gap: 10,
-            paddingTop: 10,
+            paddingTop: 12,
             borderTop: '1px solid #e5e7eb',
           }}
         >
-          <div style={{ marginRight: 'auto', fontSize: 15, fontWeight: 700 }}>
-            {formatMoneyMinor(variantPriceMinor + addonsTotalMinor)}
+          <div style={{ marginRight: 'auto' }}>
+            <div style={{ fontSize: 11, color: '#6b7280', fontWeight: 600 }}>Extra Addons Total</div>
+            <div style={{ fontSize: 16, fontWeight: 800, color: '#111827' }}>
+              {formatMoneyMinor(addonsTotalMinor)}
+            </div>
           </div>
           <button type="button" className="pp-btn-outline" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="pp-btn-red" onClick={handleSave}>
-            Save
+          <button type="button" className="pp-btn-red" disabled={selectedIds.length === 0} onClick={handleSave}>
+            {selectedIds.length > 1 ? `+ Add ${selectedIds.length} Extras` : '+ Add Extra'}
           </button>
         </div>
       </div>

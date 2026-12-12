@@ -19,7 +19,12 @@ public class OrderPricingEngine {
             String variantId,
             List<String> modifierIds,
             int quantity,
-            String notes) {}
+            String notes,
+            Boolean addonOnly) {
+        public OrderLineInput(String menuItemId, String variantId, List<String> modifierIds, int quantity, String notes) {
+            this(menuItemId, variantId, modifierIds, quantity, notes, false);
+        }
+    }
 
     public Order.OrderItemSnapshot buildSnapshot(MenuItem item, OrderLineInput input, String orderType) {
         if (!item.isAvailable()) {
@@ -29,15 +34,19 @@ public class OrderPricingEngine {
             throw ApiException.badRequest("INVALID_QUANTITY", "Quantity must be between 1 and 100.");
         }
 
-        long basePrice = switch (orderType) {
-            case "TAKEAWAY", "ONLINE_PICKUP" ->
-                    item.getTakeawayPriceMinor() != null ? item.getTakeawayPriceMinor() : item.getBasePriceMinor();
-            case "DELIVERY" ->
-                    item.getDeliveryPriceMinor() != null ? item.getDeliveryPriceMinor() : item.getBasePriceMinor();
-            default -> item.getBasePriceMinor();
-        };
+        boolean isAddonOnly = Boolean.TRUE.equals(input.addonOnly());
+        long basePrice = 0L;
+        if (!isAddonOnly) {
+            basePrice = switch (orderType) {
+                case "TAKEAWAY", "ONLINE_PICKUP" ->
+                        item.getTakeawayPriceMinor() != null ? item.getTakeawayPriceMinor() : item.getBasePriceMinor();
+                case "DELIVERY" ->
+                        item.getDeliveryPriceMinor() != null ? item.getDeliveryPriceMinor() : item.getBasePriceMinor();
+                default -> item.getBasePriceMinor();
+            };
+        }
 
-        String variantId = input.variantId();
+        String variantId = isAddonOnly ? null : input.variantId();
         String variantName = null;
         if (variantId != null && !variantId.isBlank()) {
             MenuItem.MenuVariant variant = item.getVariants().stream()
@@ -93,23 +102,33 @@ public class OrderPricingEngine {
             throw ApiException.badRequest("MODIFIER_NOT_FOUND", "Invalid modifier " + modId);
         }
 
-        for (MenuItem.AddonGroup group : item.getAddonGroups()) {
-            int count = groupCounts.getOrDefault(group.getId(), 0);
-            if (group.getMaxSelect() > 0 && count > group.getMaxSelect()) {
-                throw ApiException.badRequest("ADDON_LIMIT_EXCEEDED",
-                        "You can select max " + group.getMaxSelect() + " addon(s) for " + group.getName() + ".");
+        if (!isAddonOnly) {
+            for (MenuItem.AddonGroup group : item.getAddonGroups()) {
+                int count = groupCounts.getOrDefault(group.getId(), 0);
+                if (group.getMaxSelect() > 0 && count > group.getMaxSelect()) {
+                    throw ApiException.badRequest("ADDON_LIMIT_EXCEEDED",
+                            "You can select max " + group.getMaxSelect() + " addon(s) for " + group.getName() + ".");
+                }
+                if (group.getMinSelect() > 0 && count < group.getMinSelect()) {
+                    throw ApiException.badRequest("ADDON_MIN_REQUIRED",
+                            "Please select at least " + group.getMinSelect() + " option(s) for " + group.getName() + ".");
+                }
             }
-            if (group.getMinSelect() > 0 && count < group.getMinSelect()) {
-                throw ApiException.badRequest("ADDON_MIN_REQUIRED",
-                        "Please select at least " + group.getMinSelect() + " option(s) for " + group.getName() + ".");
-            }
+        }
+        if (isAddonOnly && modSnapshots.isEmpty()) {
+            throw ApiException.badRequest("ADDON_REQUIRED", "Select at least one addon or modifier.");
         }
 
         Order.OrderItemSnapshot snap = new Order.OrderItemSnapshot();
         snap.setLineId(UUID.randomUUID().toString());
         snap.setMenuItemId(item.getId());
-        snap.setNameSnapshot(item.getName());
-        snap.setVariantName(variantName);
+        if (isAddonOnly) {
+            snap.setNameSnapshot(String.join(", ", modSnapshots.stream().map(Order.ModifierSnapshot::getName).toList()));
+            snap.setVariantName("Extra · " + item.getName());
+        } else {
+            snap.setNameSnapshot(item.getName());
+            snap.setVariantName(variantName);
+        }
         snap.setQuantity(input.quantity());
         snap.setUnitPriceMinor(basePrice);
         snap.setModifierTotalMinor(modifierTotal);

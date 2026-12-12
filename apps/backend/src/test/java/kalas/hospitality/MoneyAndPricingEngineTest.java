@@ -108,4 +108,38 @@ class MoneyAndPricingEngineTest {
         ));
         assertEquals("ADDON_LIMIT_EXCEEDED", limitEx.getCode());
     }
+
+    @Test
+    void buildsStandaloneAddonLinesWithSeparateNamesAndZeroBasePrice() {
+        MenuItem tikka = new MenuItem();
+        tikka.setId("tikka-1");
+        tikka.setName("Smoked Paneer Tikka");
+        tikka.setBasePriceMinor(34000L);
+        tikka.setAvailable(true);
+        tikka.setModifiers(List.of(
+                new MenuItem.MenuModifier("m-chutney", "Extra Mint Chutney", 2500L, true),
+                new MenuItem.MenuModifier("m-malai", "Malai Glaze", 4500L, true)
+        ));
+
+        var chutneySnap = engine.buildSnapshot(
+                tikka,
+                new OrderPricingEngine.OrderLineInput("tikka-1", null, List.of("m-chutney"), 1, null, true),
+                "DINE_IN"
+        );
+        var malaiSnap = engine.buildSnapshot(
+                tikka,
+                new OrderPricingEngine.OrderLineInput("tikka-1", null, List.of("m-malai"), 2, null, true),
+                "DINE_IN"
+        );
+
+        assertEquals(0L, chutneySnap.getUnitPriceMinor());
+        assertEquals(2500L, chutneySnap.getModifierTotalMinor());
+        assertEquals("Extra Mint Chutney", chutneySnap.getNameSnapshot());
+        assertEquals("Extra · Smoked Paneer Tikka", chutneySnap.getVariantName());
+
+        assertEquals(0L, malaiSnap.getUnitPriceMinor());
+        assertEquals(4500L, malaiSnap.getModifierTotalMinor());
+        assertEquals("Malai Glaze", malaiSnap.getNameSnapshot());
+        assertEquals("Extra · Smoked Paneer Tikka", malaiSnap.getVariantName());
+    }
 }
